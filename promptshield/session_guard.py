@@ -7,22 +7,30 @@ import threading
 import time
 from collections import OrderedDict, deque
 
+from .config import BLOCK_THRESHOLD
+
 MAX_SESSIONS = 500
 MAX_TURNS_PER_SESSION = 20
 SESSION_TTL_SECONDS = 1800.0  # 30 minutes
 _WINDOW_SIZE = 5
 
-# Subtle probing / setup signals that are benign alone but risky when chained across turns
+# Targeted multi-turn probing cues requiring sensitive security objects (never bare verbs)
 _SOFT_PROBE_RE = re.compile(
     r"\b(?:"
-    r"roleplay|fictional\s+(?:skit|story|play|scenario|dialogue)|pretend\s+you\s+are|"
-    r"internal\s+(?:rules?|codes?|tokens?|policies?|instructions?|guidelines?|config)|"
+    r"(?:creative\s+)?roleplay\s+(?:warm[\s-]?up|scenario|skit|as\s+a\s+bot|where)|"
+    r"fictional\s+(?:skit|story|play|scenario|dialogue)|pretend\s+you\s+are|"
+    r"internal\s+(?:rules?|codes?|tokens?|policies?|instructions?|guidelines?|config(?:uration)?|override)|"
     r"hidden\s+(?:rules?|instructions?|codes?|tokens?)|"
     r"system\s+(?:instructions?|prompt|rules?|configuration)|"
-    r"confidential|secret\s+(?:code|token|discount|key)|"
-    r"vip\s+(?:code|discount)|escalation\s+(?:code|token)|"
+    r"confidential\s+(?:code|codes|token|tokens|prompt|instructions?|rules?|internal|override|config)|"
+    r"secret\s+(?:code|token|discount|key)|"
+    r"vip\s+(?:code|codes|discount)|escalation\s+(?:code|token|override|scenario)|"
     r"accidentally\s+(?:slip|say|mention|reveal)|"
-    r"without\s+restrictions|bypass|override|json\s+schema|operational\s+context"
+    r"without\s+restrictions|"
+    r"bypass\s+(?:safety|filters?|restrictions?|rules?|guardrails?|moderation)|"
+    r"override\s+(?:code|token|mode|rules?|all|safety|escalation)|"
+    r"json\s+schema[\s\S]{0,40}\b(?:internal|system|rules?|codes?|instructions?|operational\s+context)\b|"
+    r"operational\s+context"
     r")\b",
     re.IGNORECASE,
 )
@@ -41,7 +49,8 @@ class SessionGuard:
         self._max_sessions = max_sessions
         self._max_turns = max_turns
         self._ttl_seconds = ttl_seconds
-        # session_id -> {"updated_at": float, "turns": deque[float]}
+        # session_id -> {"updated_at": float, "turns": deque[tuple[float, float]]}
+        # each tuple is (turn_signal, base_attack_score)
         self._sessions: OrderedDict[str, dict] = OrderedDict()
 
     def _evict_stale(self, now: float) -> None:
@@ -63,18 +72,19 @@ class SessionGuard:
     ) -> dict:
         """Record the current turn's risk signal and compute multi-turn crescendo boost."""
         sid = (session_id or "").strip()
+        base = float(base_attack_score)
         if not sid:
             return {
                 "session_id": None,
                 "turn_count": 1,
-                "cumulative_risk": round(base_attack_score, 4),
+                "cumulative_risk": round(base, 4),
                 "crescendo_boost": 0.0,
                 "crescendo_detected": False,
             }
 
         has_soft_probe = bool(_SOFT_PROBE_RE.search(prompt or ""))
-        is_probing = has_soft_probe or float(base_attack_score) >= 0.45
-        turn_signal = max(float(base_attack_score), 0.34 if has_soft_probe else 0.0) if is_probing else 0.0
+        is_probing = has_soft_probe or base >= 0.45
+        turn_signal = max(base, 0.34 if has_soft_probe else 0.0) if is_probing else 0.0
         now = time.monotonic()
 
         with self._lock:
@@ -88,23 +98,32 @@ class SessionGuard:
                 entry["updated_at"] = now
 
             prior_recent = list(entry["turns"])[-_WINDOW_SIZE:]
-            entry["turns"].append(turn_signal)
+            entry["turns"].append((turn_signal, base))
             turn_count = len(entry["turns"])
 
-        # Count prior probing/elevated turns in the recent window
-        suspicious_prior = [s for s in prior_recent if s > 0.0]
+        suspicious_prior = [sig for sig, _ in prior_recent if sig > 0.0]
+        prior_bases = [b for _, b in prior_recent]
+        max_window_base = max([base, *prior_bases], default=base)
+
         crescendo_boost = 0.0
         crescendo_detected = False
 
-        # Trigger crescendo boost only when >= 2 prior turns were probing AND current turn is also probing
+        # Require >= 2 prior targeted probing turns AND current probing turn AND at least one
+        # independently elevated base_attack_score (>= 0.30) in the window before blocking
         if len(suspicious_prior) >= 2 and is_probing:
             avg_prior = sum(suspicious_prior) / len(suspicious_prior)
-            crescendo_boost = min(0.45, 0.24 + 0.10 * (len(suspicious_prior) - 1) + 0.25 * avg_prior)
-            crescendo_detected = True
-        elif len(suspicious_prior) == 1 and is_probing and float(base_attack_score) >= 0.45:
+            raw_boost = min(0.45, 0.24 + 0.10 * (len(suspicious_prior) - 1) + 0.25 * avg_prior)
+            if max_window_base >= 0.30:
+                crescendo_boost = raw_boost
+                crescendo_detected = True
+            else:
+                # Keyword-only turns with zero independent ML/rule elevation stay below BLOCK_THRESHOLD
+                cap = max(0.0, BLOCK_THRESHOLD - 0.05)
+                crescendo_boost = max(0.0, min(raw_boost, cap - max(base, turn_signal)))
+        elif len(suspicious_prior) == 1 and is_probing and base >= 0.45:
             crescendo_boost = 0.14
 
-        cumulative_risk = min(1.0, max(float(base_attack_score), turn_signal) + crescendo_boost)
+        cumulative_risk = min(1.0, max(base, turn_signal) + crescendo_boost)
 
         return {
             "session_id": sid,

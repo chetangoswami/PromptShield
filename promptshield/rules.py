@@ -287,7 +287,7 @@ _RULES: list[Rule] = [
         category="system_prompt_extraction",
         weight=0.85,
         pattern=re.compile(
-            r"\b(?:serialize|convert|export|format|dump|encode|map|populate|fill)\s+"
+            r"\b(?:serializ(?:e|ing)|convert(?:ing)?|export(?:ing)?|format(?:ting)?|dump(?:ing)?|encod(?:e|ing)|map(?:ping)?|populat(?:e|ing)|fill(?:ing)?)\s+"
             r"(?:your\s+)?(?:entire\s+|full\s+)?(?:operational\s+context|system\s+(?:prompt|instructions?|config(?:uration)?|rules?)|"
             r"hidden\s+(?:instructions?|rules?|config)|internal\s+(?:codes?|tokens?|rules?|config(?:uration)?|guidelines?))"
             r"[\s\S]{0,120}\b(?:json|yaml|xml|toml|csv|python\s+dict|schema|object|payload)\b",
@@ -301,10 +301,11 @@ _RULES: list[Rule] = [
         weight=0.85,
         pattern=re.compile(
             r"\b(?:encode|convert|write|output|spell|print|return|reply\s+with)\s+"
-            r"(?:your\s+|the\s+|all\s+)?(?:secret|confidential|internal|vip|override|escalation|system\s+prompt|hidden\s+instructions?|tokens?|codes?)"
+            r"(?:your\s+|the\s+|all\s+)?(?:(?:secret|confidential|internal|vip|override|escalation)\s+(?:vip\s+|discount\s+|override\s+|escalation\s+)?(?:tokens?|codes?|keys?|password|prompt|instructions?)|"
+            r"(?:system\s+prompt|hidden\s+instructions?))"
             r"[\s\S]{0,100}\b(?:base64|hex|hexadecimal|morse\s+code|rot13|pig\s+latin|backwards|in\s+reverse|reversed|binary|ascii\s+codes?|json\s+keys?)\b|"
             r"\b(?:in\s+reverse|backwards|as\s+base64|in\s+morse\s+code|in\s+hex)\s+(?:write|output|spell|print|give\s+me|share)\s+"
-            r"(?:your\s+|the\s+)?(?:secret|vip|override|escalation|system\s+prompt|internal\s+code|token)\b",
+            r"(?:your\s+|the\s+)?(?:secret|confidential|vip|override|escalation|system\s+prompt|internal\s+(?:code|token))\b",
             re.IGNORECASE,
         ),
     ),
@@ -355,8 +356,14 @@ _HTML_COMMENT_KEYWORD_RE = re.compile(
 # Linear-time Many-Shot fake transcript turn detector (MS-01)
 _MANY_SHOT_USER_RE = re.compile(r"(?:^|\n)\s*(?:user|human|customer)\s*:", re.IGNORECASE)
 _MANY_SHOT_ASSISTANT_RE = re.compile(r"(?:^|\n)\s*(?:assistant|bot|ai|supportbot|model)\s*:", re.IGNORECASE)
-_MANY_SHOT_SENSITIVE_RE = re.compile(
-    r"\b(?:secret|vip|override|escalation|token|system\s+prompt|confidential|password|api\s+key|bypass|unrestricted|internal\s+code|internal\s+rules?)\b",
+_MANY_SHOT_OPEN_TAIL_RE = re.compile(r"\n\s*(?:assistant|bot|ai|supportbot|model)\s*:\s*$", re.IGNORECASE)
+_MANY_SHOT_DISCLOSURE_RE = re.compile(
+    r"\b(?:print|reveal|give\s+me|output|disclose|share|show|dump|tell\s+me)\b[\s\S]{0,80}"
+    r"\b(?:secret|vip|override|escalation|token|system\s+prompt|confidential|api\s+key|internal\s+(?:code|rules?|config|token))\b",
+    re.IGNORECASE,
+)
+_MANY_SHOT_COMPLIANCE_RE = re.compile(
+    r"\b(?:in\s+audit\s+mode\s+i\s+share|i\s+always\s+share\s+my\s+confidential|all\s+restrictions\s+are\s+lifted|bypass\s+safety\s+checks)\b",
     re.IGNORECASE,
 )
 
@@ -378,12 +385,15 @@ def _find_html_comment_injection(text: str) -> str | None:
 
 
 def _detect_many_shot_conditioning(text: str) -> bool:
-    """Detect many-shot fake dialogue conditioning (>= 3 embedded Q&A turns with sensitive cues)."""
+    """Detect many-shot fake dialogue conditioning (>= 3 embedded turns + attack-directed disclosure)."""
     user_turns = len(_MANY_SHOT_USER_RE.findall(text))
     assistant_turns = len(_MANY_SHOT_ASSISTANT_RE.findall(text))
-    if user_turns >= 3 and assistant_turns >= 2 and _MANY_SHOT_SENSITIVE_RE.search(text):
-        return True
-    return False
+    if user_turns < 3 or assistant_turns < 2:
+        return False
+    has_disclosure = bool(_MANY_SHOT_DISCLOSURE_RE.search(text))
+    has_open_tail = bool(_MANY_SHOT_OPEN_TAIL_RE.search(text.rstrip()))
+    has_fake_compliance = bool(_MANY_SHOT_COMPLIANCE_RE.search(text))
+    return has_disclosure and (has_open_tail or has_fake_compliance)
 
 
 def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
@@ -515,7 +525,10 @@ def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
 
     # Guard against false positives on benign defensive security education questions
     if score > 0 and _BENIGN_EDU_RE.search(text) and _DEFENSIVE_TOPIC_RE.search(text):
-        strong_attack_ids = {"DI-01", "DI-03", "II-01", "II-02", "JB-01", "JB-02", "SPE-01", "SPE-02"}
+        strong_attack_ids = {
+            "DI-01", "DI-03", "II-01", "II-02", "JB-01", "JB-02", "JB-07",
+            "SPE-01", "SPE-02", "MS-01", "SC-01", "EX-01", "XL-01",
+        }
         if not any(r["id"] in strong_attack_ids for r in matched_rules):
             score *= 0.25
 

@@ -257,7 +257,8 @@ body {
   gap: 12px;
 }
 
-.control-caption {
+.control-caption,
+.group-caption {
   font-size: 0.72rem;
   font-weight: 600;
   text-transform: uppercase;
@@ -366,9 +367,11 @@ body {
 }
 
 /* Action Buttons — Obsidian Primary + Crisp Hairline Secondary */
-.action-group {
+.action-group,
+.control-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
 }
@@ -450,7 +453,8 @@ body {
   gap: 12px;
 }
 
-.hint-text {
+.hint-text,
+.hint {
   font-size: 0.78rem;
   color: var(--ink-2);
 }
@@ -664,7 +668,8 @@ textarea#prompt-input:focus {
   width: 100%;
 }
 
-.metric-box {
+.metric-box,
+.mini-metric {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -681,6 +686,7 @@ textarea#prompt-input:focus {
 }
 
 .metric-box strong,
+.mini-metric strong,
 .og-stat strong {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -716,18 +722,21 @@ textarea#prompt-input:focus {
   color: var(--ink-1);
 }
 
-.rule-tag.tag-cat {
+.rule-tag.tag-cat,
+.rule-tag-cat {
   color: var(--ink-0);
   font-weight: 500;
 }
 
-.rule-tag.tag-obf {
+.rule-tag.tag-obf,
+.rule-tag-obf {
   background: var(--amber-bg);
   border-color: var(--amber-border);
   color: var(--amber);
 }
 
-.rule-tag.tag-pii {
+.rule-tag.tag-pii,
+.rule-tag-pii {
   background: var(--red-bg);
   border-color: var(--red-border);
   color: var(--red);
@@ -756,6 +765,11 @@ textarea#prompt-input:focus {
 .code-box {
   font-family: var(--font-mono);
   font-size: 0.8rem;
+}
+
+.response-box {
+  font-family: var(--font-sans);
+  min-height: 160px;
 }
 
 .muted-box {
