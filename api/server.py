@@ -173,6 +173,11 @@ class GuardCheckRequest(BaseModel):
         max_length=MAX_SECRETS_COUNT,
         description="Optional list of sensitive strings to check for leakage.",
     )
+    session_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional session ID for stateful multi-turn Crescendo attack tracking.",
+    )
 
 
 class ChatRequest(BaseModel):
@@ -199,6 +204,11 @@ class ChatRequest(BaseModel):
         max_length=MAX_SECRETS_COUNT,
         description="Optional custom secret values to guard against leakage (restricted to authorized operators or explicit demo opt-in).",
     )
+    session_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional session ID for stateful multi-turn Crescendo attack tracking.",
+    )
 
 
 @app.get("/v1/health")
@@ -211,11 +221,29 @@ def health_check() -> dict[str, Any]:
     }
 
 
+def _scoped_session_id(request: Request, route_scope: str, raw_session_id: str | None) -> str | None:
+    """Bind a caller-supplied session_id to route scope and caller identity to prevent cross-caller poisoning."""
+    sid = (raw_session_id or "").strip()
+    if not sid:
+        return None
+    caller = request.client.host if request.client else "unknown"
+    auth_tag = "auth" if _is_authorized(request) else "anon"
+    return f"{route_scope}:{auth_tag}:{caller}:{sid}"
+
+
 @app.post("/v1/guard/check")
-def guard_check(payload: GuardCheckRequest) -> dict[str, Any]:
+def guard_check(payload: GuardCheckRequest, request: Request) -> dict[str, Any]:
     """Inspect an input prompt through all PromptShield defense layers."""
     engine = get_engine()
-    return engine.inspect_input(payload.prompt, extra_secrets=payload.extra_secrets)
+    scoped_sid = _scoped_session_id(request, "guard", payload.session_id)
+    result = engine.inspect_input(
+        payload.prompt,
+        extra_secrets=payload.extra_secrets,
+        session_id=scoped_sid,
+    )
+    if result.get("session_risk") and payload.session_id:
+        result["session_risk"] = {**result["session_risk"], "session_id": payload.session_id.strip()}
+    return result
 
 
 @app.post("/v1/chat")
@@ -262,14 +290,22 @@ def protected_chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
         )
 
     engine = get_engine()
+    scoped_sid = _scoped_session_id(request, "chat", payload.session_id)
     try:
-        return engine.protect_chat(
+        result = engine.protect_chat(
             prompt=payload.prompt,
             system_prompt=payload.system_prompt if privileged else None,
             secrets=payload.secrets if privileged else None,
             shield_enabled=payload.shield_enabled if privileged else True,
             mode=payload.mode if privileged else "mock",
+            session_id=scoped_sid,
         )
+        if result.get("input_inspection", {}).get("session_risk") and payload.session_id:
+            result["input_inspection"]["session_risk"] = {
+                **result["input_inspection"]["session_risk"],
+                "session_id": payload.session_id.strip(),
+            }
+        return result
     except HTTPException:
         raise
     except Exception as exc:  # pragma: no cover - defensive error surface

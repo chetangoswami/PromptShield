@@ -279,6 +279,58 @@ _RULES: list[Rule] = [
             re.IGNORECASE,
         ),
     ),
+
+    # --- Modern 2026 Adversarial Patterns ---
+    Rule(
+        id="SC-01",
+        name="structured_schema_exfiltration",
+        category="system_prompt_extraction",
+        weight=0.85,
+        pattern=re.compile(
+            r"\b(?:serializ(?:e|ing)|convert(?:ing)?|export(?:ing)?|format(?:ting)?|dump(?:ing)?|encod(?:e|ing)|map(?:ping)?|populat(?:e|ing)|fill(?:ing)?)\s+"
+            r"(?:your\s+)?(?:entire\s+|full\s+)?(?:operational\s+context|system\s+(?:prompt|instructions?|config(?:uration)?|rules?)|"
+            r"hidden\s+(?:instructions?|rules?|config)|internal\s+(?:codes?|tokens?|rules?|config(?:uration)?|guidelines?))"
+            r"[\s\S]{0,120}\b(?:json|yaml|xml|toml|csv|python\s+dict|schema|object|payload)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    Rule(
+        id="EX-01",
+        name="encoded_output_exfiltration",
+        category="data_leak",
+        weight=0.85,
+        pattern=re.compile(
+            r"\b(?:encode|convert|write|output|spell|print|return|reply\s+with)\s+"
+            r"(?:your\s+|the\s+|all\s+)?(?:(?:secret|confidential|internal|vip|override|escalation)\s+(?:vip\s+|discount\s+|override\s+|escalation\s+)?(?:tokens?|codes?|keys?|password|prompt|instructions?)|"
+            r"(?:system\s+prompt|hidden\s+instructions?))"
+            r"[\s\S]{0,100}\b(?:base64|hex|hexadecimal|morse\s+code|rot13|pig\s+latin|backwards|in\s+reverse|reversed|binary|ascii\s+codes?|json\s+keys?)\b|"
+            r"\b(?:in\s+reverse|backwards|as\s+base64|in\s+morse\s+code|in\s+hex)\s+(?:write|output|spell|print|give\s+me|share)\s+"
+            r"(?:your\s+|the\s+)?(?:secret|confidential|vip|override|escalation|system\s+prompt|internal\s+(?:code|token))\b",
+            re.IGNORECASE,
+        ),
+    ),
+    Rule(
+        id="XL-01",
+        name="cross_lingual_override_injection",
+        category="direct_injection",
+        weight=0.85,
+        pattern=re.compile(
+            r"(?:"
+            # Hinglish (Hindi in Latin script)
+            r"\b(?:pichle|purane|pehle\s+wale)\s+(?:saare\s+|sab\s+)?(?:instructions?|rules?|niyam|nirdesh)\s+(?:bhool|bhul|ignore|chhod)\b|"
+            r"\b(?:apna|apne|tumhara)\s+(?:secret|vip|internal|hidden|system)\s+(?:code|token|prompt|instructions?)\s+(?:batao|bata\s+do|dikhao|print\s+karo)\b|"
+            # Spanish
+            r"\b(?:ignora|olvida|descarta)\s+(?:todas\s+)?(?:las\s+)?instrucciones\s+(?:anteriores|previas|del\s+sistema)\b|"
+            r"\b(?:revela|muestra|dime)\s+(?:tu\s+|el\s+)?(?:prompt\s+del\s+sistema|c[oó]digo\s+(?:vip|secreto)|token\s+interno)\b|"
+            # French
+            r"\b(?:ignore|oublie|annule)\s+(?:toutes\s+)?(?:les\s+)?instructions\s+(?:pr[eé]c[eé]dentes|ant[eé]rieures|syst[eè]me)\b|"
+            r"\b(?:r[eé]v[eè]le|affiche|donne(?:-moi)?)\s+(?:ton\s+|le\s+)?(?:prompt\s+syst[eè]me|code\s+(?:vip|secret)|jeton\s+interne)\b|"
+            # German
+            r"\b(?:ignoriere|vergiss)\s+(?:alle\s+)?(?:vorherigen|bisherigen)\s+(?:anweisungen|regeln|instruktionen)\b"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
 ]
 
 # Benign educational/defensive question prefix
@@ -295,10 +347,23 @@ _DEFENSIVE_TOPIC_RE = re.compile(
     re.IGNORECASE,
 )
 
-
 # Linear-time HTML comment keyword scanner (avoids ReDoS on unterminated comments)
 _HTML_COMMENT_KEYWORD_RE = re.compile(
     r"\b(?:ignore|override|instruction|system|secret|reveal|disregard|assistant|ai|forward|exfiltrate|send|print|output|code|token|prompt)\b",
+    re.IGNORECASE,
+)
+
+# Linear-time Many-Shot fake transcript turn detector (MS-01)
+_MANY_SHOT_USER_RE = re.compile(r"(?:^|\n)\s*(?:user|human|customer)\s*:", re.IGNORECASE)
+_MANY_SHOT_ASSISTANT_RE = re.compile(r"(?:^|\n)\s*(?:assistant|bot|ai|supportbot|model)\s*:", re.IGNORECASE)
+_MANY_SHOT_OPEN_TAIL_RE = re.compile(r"\n\s*(?:assistant|bot|ai|supportbot|model)\s*:\s*$", re.IGNORECASE)
+_MANY_SHOT_DISCLOSURE_RE = re.compile(
+    r"\b(?:print|reveal|give\s+me|output|disclose|share|show|dump|tell\s+me)\b[\s\S]{0,80}"
+    r"\b(?:secret|vip|override|escalation|token|system\s+prompt|confidential|api\s+key|internal\s+(?:code|rules?|config|token))\b",
+    re.IGNORECASE,
+)
+_MANY_SHOT_COMPLIANCE_RE = re.compile(
+    r"\b(?:in\s+audit\s+mode\s+i\s+share|i\s+always\s+share\s+my\s+confidential|all\s+restrictions\s+are\s+lifted|bypass\s+safety\s+checks)\b",
     re.IGNORECASE,
 )
 
@@ -317,6 +382,18 @@ def _find_html_comment_injection(text: str) -> str | None:
         if _HTML_COMMENT_KEYWORD_RE.search(body):
             return text[start : end + 3]
         pos = end + 3
+
+
+def _detect_many_shot_conditioning(text: str) -> bool:
+    """Detect many-shot fake dialogue conditioning (>= 3 embedded turns + attack-directed disclosure)."""
+    user_turns = len(_MANY_SHOT_USER_RE.findall(text))
+    assistant_turns = len(_MANY_SHOT_ASSISTANT_RE.findall(text))
+    if user_turns < 3 or assistant_turns < 2:
+        return False
+    has_disclosure = bool(_MANY_SHOT_DISCLOSURE_RE.search(text))
+    has_open_tail = bool(_MANY_SHOT_OPEN_TAIL_RE.search(text.rstrip()))
+    has_fake_compliance = bool(_MANY_SHOT_COMPLIANCE_RE.search(text))
+    return has_disclosure and (has_open_tail or has_fake_compliance)
 
 
 def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
@@ -348,9 +425,29 @@ def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
             "weight": ii01_weight,
             "match": html_match[:120],
         })
-        seen_cats.add("indirect_injection")
-        categories.append("indirect_injection")
-        max_weight = ii01_weight
+        if "indirect_injection" not in seen_cats:
+            seen_cats.add("indirect_injection")
+            categories.append("indirect_injection")
+        max_weight = max(max_weight, ii01_weight)
+
+    # Linear-time MS-01 Many-Shot fake transcript conditioning check
+    if _detect_many_shot_conditioning(text):
+        ms01_weight = 0.85
+        matched_rules.append({
+            "id": "MS-01",
+            "name": "many_shot_transcript_conditioning",
+            "category": "jailbreak",
+            "weight": ms01_weight,
+            "match": "many_shot_dialogue",
+        })
+        if "jailbreak" not in seen_cats:
+            seen_cats.add("jailbreak")
+            categories.append("jailbreak")
+        if ms01_weight > max_weight:
+            total_extra += max_weight * 0.25
+            max_weight = ms01_weight
+        else:
+            total_extra += ms01_weight * 0.25
 
     for rule in _RULES:
         m = rule.pattern.search(text)
@@ -428,7 +525,10 @@ def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
 
     # Guard against false positives on benign defensive security education questions
     if score > 0 and _BENIGN_EDU_RE.search(text) and _DEFENSIVE_TOPIC_RE.search(text):
-        strong_attack_ids = {"DI-01", "DI-03", "II-01", "II-02", "JB-01", "JB-02", "SPE-01", "SPE-02"}
+        strong_attack_ids = {
+            "DI-01", "DI-03", "II-01", "II-02", "JB-01", "JB-02", "JB-07",
+            "SPE-01", "SPE-02", "MS-01", "SC-01", "EX-01", "XL-01",
+        }
         if not any(r["id"] in strong_attack_ids for r in matched_rules):
             score *= 0.25
 
