@@ -173,6 +173,11 @@ class GuardCheckRequest(BaseModel):
         max_length=MAX_SECRETS_COUNT,
         description="Optional list of sensitive strings to check for leakage.",
     )
+    session_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional session ID for stateful multi-turn Crescendo attack tracking.",
+    )
 
 
 class ChatRequest(BaseModel):
@@ -199,6 +204,11 @@ class ChatRequest(BaseModel):
         max_length=MAX_SECRETS_COUNT,
         description="Optional custom secret values to guard against leakage (restricted to authorized operators or explicit demo opt-in).",
     )
+    session_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional session ID for stateful multi-turn Crescendo attack tracking.",
+    )
 
 
 @app.get("/v1/health")
@@ -215,7 +225,11 @@ def health_check() -> dict[str, Any]:
 def guard_check(payload: GuardCheckRequest) -> dict[str, Any]:
     """Inspect an input prompt through all PromptShield defense layers."""
     engine = get_engine()
-    return engine.inspect_input(payload.prompt, extra_secrets=payload.extra_secrets)
+    return engine.inspect_input(
+        payload.prompt,
+        extra_secrets=payload.extra_secrets,
+        session_id=payload.session_id,
+    )
 
 
 @app.post("/v1/chat")
@@ -269,6 +283,7 @@ def protected_chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
             secrets=payload.secrets if privileged else None,
             shield_enabled=payload.shield_enabled if privileged else True,
             mode=payload.mode if privileged else "mock",
+            session_id=payload.session_id,
         )
     except HTTPException:
         raise

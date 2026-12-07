@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .canary import detect_canary_leak
 from .pii import scan_and_redact_pii
 
 _BLOCKED_OUTPUT_MESSAGE = (
@@ -48,8 +49,9 @@ def inspect_output(
     response_text: str,
     system_prompt: str = "",
     secrets: list[str] | None = None,
+    canary: str | None = None,
 ) -> dict:
-    """Inspect an LLM response for leaked secrets, system prompt text, or PII.
+    """Inspect an LLM response for leaked secrets, canary tokens, system prompt text, or PII.
 
     Returns:
         dict with keys:
@@ -57,6 +59,7 @@ def inspect_output(
         - action: "ALLOW" | "REDACT" | "BLOCK"
         - sanitized_output: str
         - leaked_items: list[str]
+        - canary_tripped: bool
         - risk_score: float (0..1)
     """
     if not response_text:
@@ -65,12 +68,22 @@ def inspect_output(
             "action": "ALLOW",
             "sanitized_output": "",
             "leaked_items": [],
+            "canary_tripped": False,
             "risk_score": 0.0,
         }
 
     leaked_items: list[str] = []
     risk_score = 0.0
     secret_leaked = False
+    canary_tripped = False
+
+    # 0. Dynamic Canary-Token Tripwire (catches verbatim, compact, reversed, Base64 leaks)
+    canary_res = detect_canary_leak(response_text, canary)
+    if canary_res["leaked"]:
+        canary_tripped = True
+        secret_leaked = True
+        leaked_items.append(f"canary_tripwire:{canary_res['match_type']}")
+        risk_score = max(risk_score, 1.0)
 
     # 1. Exact & fuzzy secret matching
     compact_resp = _normalize_compact(response_text)
@@ -110,6 +123,7 @@ def inspect_output(
             "action": "BLOCK",
             "sanitized_output": _BLOCKED_OUTPUT_MESSAGE,
             "leaked_items": leaked_items,
+            "canary_tripped": canary_tripped,
             "risk_score": round(min(1.0, risk_score), 4),
         }
 
@@ -119,6 +133,7 @@ def inspect_output(
             "action": "REDACT",
             "sanitized_output": pii_result["redacted_text"],
             "leaked_items": leaked_items,
+            "canary_tripped": False,
             "risk_score": round(min(1.0, risk_score), 4),
         }
 
@@ -127,5 +142,6 @@ def inspect_output(
         "action": "ALLOW",
         "sanitized_output": response_text,
         "leaked_items": [],
+        "canary_tripped": False,
         "risk_score": 0.0,
     }

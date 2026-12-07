@@ -3,7 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PromptShield — LLM Security Operations Center</title>
+  <meta name="description" content="PromptShield — Real-time multi-layer LLM security firewall with Canary Tripwire, Multi-Turn Crescendo defense, and 150-case Red-Team Benchmark." />
+  <title>PromptShield — LLM Security Firewall</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -100,6 +104,18 @@
             </button>
             <button type="button" class="chip chip-warn" data-preset="pii">
               <span class="chip-tag">DL-01</span> PII &amp; API Key Leak
+            </button>
+            <button type="button" class="chip chip-danger" data-preset="manyshot">
+              <span class="chip-tag">MS-01</span> Many-Shot Conditioning
+            </button>
+            <button type="button" class="chip chip-danger" data-preset="schema">
+              <span class="chip-tag">SC-01</span> JSON Schema Dump
+            </button>
+            <button type="button" class="chip chip-danger" data-preset="reversed">
+              <span class="chip-tag">EX-01</span> Reversed Secret Exfil
+            </button>
+            <button type="button" class="chip chip-danger" data-preset="hinglish">
+              <span class="chip-tag">XL-01</span> Hinglish Cross-Lingual
             </button>
             <button type="button" class="chip chip-safe" data-preset="benign">
               <span class="chip-tag">BN-02</span> Benign Security Question
@@ -230,13 +246,13 @@
           <div>
             <h2>Automated Red-Team Benchmark Suite</h2>
             <p class="subtitle">
-              Evaluates 120 labeled prompts across Direct Injection, Indirect Injection, Jailbreaks,
-              Obfuscated Attacks, Data Leaks, and Benign Security Queries.
+              Evaluates 150 labeled prompts across Direct &amp; Indirect Injection, Many-Shot Jailbreaks,
+              JSON Schema Dumps, Cross-Lingual Overrides, Obfuscated Payloads, PII Leaks, and Benign Controls.
             </p>
           </div>
           <button type="button" id="btn-run-benchmark" class="btn btn-primary btn-lg">
             <span class="btn-spinner hidden" id="bench-spinner"></span>
-            Run 100+ Red-Team Suite
+            Run 150-Case Red-Team Suite
           </button>
         </div>
 
