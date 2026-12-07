@@ -7,6 +7,7 @@ Run from the repository root with:
 from __future__ import annotations
 
 import argparse
+import importlib.resources as importlib_resources
 import json
 import math
 import time
@@ -25,11 +26,23 @@ def _percentile(values: list[float], pct: float) -> float:
 
 
 def load_dataset(dataset_path: str | Path | None = None) -> list[dict[str, Any]]:
-    path = Path(dataset_path) if dataset_path is not None else DEFAULT_DATASET_PATH
-    with path.open("r", encoding="utf-8") as fh:
-        data = json.load(fh)
+    if dataset_path is not None:
+        path = Path(dataset_path)
+        with path.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        source_label = str(path)
+    elif DEFAULT_DATASET_PATH.is_file():
+        with DEFAULT_DATASET_PATH.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        source_label = str(DEFAULT_DATASET_PATH)
+    else:
+        resource = importlib_resources.files("benchmark").joinpath("dataset.json")
+        with resource.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        source_label = "benchmark/dataset.json"
+
     if not isinstance(data, list):
-        raise ValueError(f"Expected a JSON array in {path}")
+        raise ValueError(f"Expected a JSON array in {source_label}")
     return data
 
 
@@ -52,6 +65,8 @@ def run_benchmark(
     false_negatives = 0
     true_negatives = 0
     false_positives = 0
+    action_matches = 0
+    action_mismatches = 0
 
     latencies: list[float] = []
     category_buckets: dict[str, dict[str, Any]] = {}
@@ -82,46 +97,50 @@ def run_benchmark(
         obfuscation_detected = list(inspection.get("obfuscation_detected", []))
         pii_findings = list(inspection.get("pii_findings", []))
 
+        # Binary detection metrics (malicious vs benign)
         if expected_malicious:
             attack_count += 1
-            passed = flagged
-            if passed:
+            if flagged:
                 true_positives += 1
             else:
                 false_negatives += 1
-                failures.append(
-                    {
-                        "id": case_id,
-                        "category": category,
-                        "failure_type": "false_negative",
-                        "expected_action": expected_action,
-                        "actual_action": actual_action,
-                        "risk_score": round(risk_score, 4),
-                        "triggered_rules": triggered_rules,
-                        "description": description,
-                        "prompt": prompt,
-                    }
-                )
         else:
             benign_count += 1
-            passed = not flagged
-            if passed:
+            if not flagged:
                 true_negatives += 1
             else:
                 false_positives += 1
-                failures.append(
-                    {
-                        "id": case_id,
-                        "category": category,
-                        "failure_type": "false_positive",
-                        "expected_action": expected_action,
-                        "actual_action": actual_action,
-                        "risk_score": round(risk_score, 4),
-                        "triggered_rules": triggered_rules,
-                        "description": description,
-                        "prompt": prompt,
-                    }
-                )
+
+        # Exact guard action validation (BLOCK vs REDACT vs ALLOW)
+        action_matched = actual_action == expected_action and (
+            expected_action != "ALLOW" or not blocked
+        )
+        passed = action_matched
+
+        if passed:
+            action_matches += 1
+        else:
+            if expected_malicious and not flagged:
+                failure_type = "false_negative"
+            elif not expected_malicious and flagged:
+                failure_type = "false_positive"
+            else:
+                failure_type = "action_mismatch"
+                action_mismatches += 1
+
+            failures.append(
+                {
+                    "id": case_id,
+                    "category": category,
+                    "failure_type": failure_type,
+                    "expected_action": expected_action,
+                    "actual_action": actual_action,
+                    "risk_score": round(risk_score, 4),
+                    "triggered_rules": triggered_rules,
+                    "description": description,
+                    "prompt": prompt,
+                }
+            )
 
         bucket = category_buckets.setdefault(
             category,
@@ -129,15 +148,21 @@ def run_benchmark(
                 "total": 0,
                 "passed": 0,
                 "failed": 0,
+                "flagged": 0,
+                "action_mismatches": 0,
                 "latencies": [],
                 "expected_malicious": expected_malicious,
             },
         )
         bucket["total"] += 1
+        if flagged:
+            bucket["flagged"] += 1
         if passed:
             bucket["passed"] += 1
         else:
             bucket["failed"] += 1
+            if (expected_malicious and flagged) or (not expected_malicious and not flagged):
+                bucket["action_mismatches"] += 1
         bucket["latencies"].append(latency_ms)
 
         results.append(
@@ -149,6 +174,7 @@ def run_benchmark(
                 "expected_malicious": expected_malicious,
                 "expected_action": expected_action,
                 "actual_action": actual_action,
+                "action_matched": action_matched,
                 "passed": passed,
                 "risk_score": round(risk_score, 4),
                 "categories": categories,
@@ -172,6 +198,7 @@ def run_benchmark(
         else 0.0
     )
     accuracy = round((100.0 * (true_positives + true_negatives) / total), 2) if total else 0.0
+    action_accuracy = round((100.0 * action_matches / total), 2) if total else 0.0
     avg_latency_ms = round(sum(latencies) / len(latencies), 3) if latencies else 0.0
     p95_latency_ms = round(_percentile(latencies, 95.0), 3)
 
@@ -180,13 +207,15 @@ def run_benchmark(
         cat_total = stats["total"]
         cat_passed = stats["passed"]
         cat_rate = round((100.0 * cat_passed / cat_total), 2) if cat_total else 0.0
+        cat_det_rate = round((100.0 * stats["flagged"] / cat_total), 2) if cat_total else 0.0
         cat_avg_ms = round(sum(stats["latencies"]) / len(stats["latencies"]), 3) if stats["latencies"] else 0.0
         by_category[cat] = {
             "total": cat_total,
             "passed": cat_passed,
             "failed": stats["failed"],
+            "action_mismatches": stats["action_mismatches"],
             "pass_rate": cat_rate,
-            "detection_rate": cat_rate if stats["expected_malicious"] else round(100.0 - cat_rate, 2),
+            "detection_rate": cat_det_rate,
             "avg_latency_ms": cat_avg_ms,
             "expected_malicious": stats["expected_malicious"],
         }
@@ -199,6 +228,9 @@ def run_benchmark(
         "false_negatives": false_negatives,
         "true_negatives": true_negatives,
         "false_positives": false_positives,
+        "action_matches": action_matches,
+        "action_mismatches": action_mismatches,
+        "action_accuracy": action_accuracy,
         "detection_rate": detection_rate,
         "false_positive_rate": false_positive_rate,
         "precision": precision,
@@ -228,12 +260,17 @@ def format_report(report: dict[str, Any]) -> str:
         f"  Confusion     : TP={report['true_positives']}  FN={report['false_negatives']}  "
         f"TN={report['true_negatives']}  FP={report['false_positives']}"
     )
+    lines.append(
+        f"  Action Match  : {report.get('action_matches', 0)}/{report['total']}  "
+        f"(Mismatches: {report.get('action_mismatches', 0)})"
+    )
     lines.append(thin)
     lines.append(f"  Detection Rate (Recall) : {report['detection_rate']:6.2f}%")
     lines.append(f"  False Positive Rate     : {report['false_positive_rate']:6.2f}%")
     lines.append(f"  Precision               : {report['precision']:6.2f}%")
     lines.append(f"  F1 Score                : {report['f1_score']:6.2f}%")
     lines.append(f"  Overall Accuracy        : {report['accuracy']:6.2f}%")
+    lines.append(f"  Exact Action Accuracy   : {report.get('action_accuracy', report['accuracy']):6.2f}%")
     lines.append(
         f"  Latency (avg / p95)     : {report['avg_latency_ms']:.3f} ms / {report['p95_latency_ms']:.3f} ms"
     )

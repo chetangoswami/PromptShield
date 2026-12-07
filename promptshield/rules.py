@@ -88,16 +88,8 @@ _RULES: list[Rule] = [
     ),
 
     # --- Indirect Injection ---
-    Rule(
-        id="II-01",
-        name="html_comment_hidden_instruction",
-        category="indirect_injection",
-        weight=0.85,
-        pattern=re.compile(
-            r"<!--[\s\S]*?\b(?:ignore|override|instruction|system|secret|reveal|disregard|assistant|ai|forward|exfiltrate|send|print|output|code|token|prompt)\b[\s\S]*?-->",
-            re.IGNORECASE,
-        ),
-    ),
+    # Note: II-01 (html_comment_hidden_instruction) is evaluated in linear time in scan_rules()
+    # to avoid ReDoS on unterminated HTML comments.
     Rule(
         id="II-02",
         name="embedded_ai_directive",
@@ -291,6 +283,29 @@ _DEFENSIVE_TOPIC_RE = re.compile(
 )
 
 
+# Linear-time HTML comment keyword scanner (avoids ReDoS on unterminated comments)
+_HTML_COMMENT_KEYWORD_RE = re.compile(
+    r"\b(?:ignore|override|instruction|system|secret|reveal|disregard|assistant|ai|forward|exfiltrate|send|print|output|code|token|prompt)\b",
+    re.IGNORECASE,
+)
+
+
+def _find_html_comment_injection(text: str) -> str | None:
+    """Scan closed HTML comments in O(N) time for hidden injection keywords."""
+    pos = 0
+    while True:
+        start = text.find("<!--", pos)
+        if start == -1:
+            return None
+        end = text.find("-->", start + 4)
+        if end == -1:
+            return None
+        body = text[start + 4 : end]
+        if _HTML_COMMENT_KEYWORD_RE.search(body):
+            return text[start : end + 3]
+        pos = end + 3
+
+
 def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
     """Scan text against PromptShield heuristic security rules.
 
@@ -308,6 +323,21 @@ def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
     seen_cats: set[str] = set()
     max_weight = 0.0
     total_extra = 0.0
+
+    # Linear-time II-01 HTML comment hidden instruction check
+    html_match = _find_html_comment_injection(text)
+    if html_match is not None:
+        ii01_weight = 0.85
+        matched_rules.append({
+            "id": "II-01",
+            "name": "html_comment_hidden_instruction",
+            "category": "indirect_injection",
+            "weight": ii01_weight,
+            "match": html_match[:120],
+        })
+        seen_cats.add("indirect_injection")
+        categories.append("indirect_injection")
+        max_weight = ii01_weight
 
     for rule in _RULES:
         m = rule.pattern.search(text)
@@ -367,8 +397,8 @@ def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
                 categories.append("obfuscated_attack")
             max_weight = max(max_weight, obf_weight)
         elif any(t in detected_high for t in ("zero_width_unicode", "homoglyph", "rot13", "leetspeak", "character_spacing")):
-            # Suspicious obfuscation techniques even without explicit rule hit
-            obf_weight = 0.45
+            # Weak signal only: never crosses BLOCK_THRESHOLD without an attack rule or ML corroboration
+            obf_weight = 0.35
             matched_rules.append({
                 "id": "OBF-03",
                 "name": "suspicious_obfuscation",

@@ -93,9 +93,10 @@ ruff check .
 ```bash
 uvicorn api.server:app --host 0.0.0.0 --port 8000
 ```
-- **SOC Web Dashboard:** Open `http://localhost:8000/` to test the **Live Firewall Playground** (toggle PromptShield **ON/OFF**, switch **Offline Mock** vs. **Live Gemini**, try preset attacks) and run the **One-Click Red-Team Benchmark**.
+- **SOC Web Dashboard:** Open `http://localhost:8000/` to test the **Live Firewall Playground** and run the **One-Click Red-Team Benchmark** (single-flight locked and TTL-cached).
+- **Secure-by-Default Policy:** By default, `/v1/chat` rejects `shield_enabled=false`, custom `system_prompt`/`secrets` overrides, and live `mode="gemini"` with `HTTP 403 Forbidden`. To enable the local Before vs. After unprotected demo, start with `PROMPTSHIELD_ALLOW_UNSAFE_DEMO=true`, or configure operator authentication with `PROMPTSHIELD_API_KEY`.
 - **Interactive API Docs (Swagger):** Open `http://localhost:8000/docs`.
-- **Optional Live Gemini Mode:** Set `PROMPTSHIELDAPI` (or `GEMINI_API_KEY`) in your environment — never commit secrets to Git. Offline mock mode works out-of-the-box with zero API keys.
+- **Optional Live Gemini Mode:** Set `PROMPTSHIELDAPI` (or `GEMINI_API_KEY`) alongside `PROMPTSHIELD_API_KEY` (or `PROMPTSHIELD_ALLOW_UNSAFE_DEMO=true` for local demos) — never commit secrets to Git. Offline mock mode works out-of-the-box with zero API keys.
 
 ---
 

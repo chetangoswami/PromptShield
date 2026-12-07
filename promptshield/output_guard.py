@@ -78,10 +78,10 @@ def inspect_output(
         for secret in secrets:
             if not secret or len(secret) < 4:
                 continue
-            if (
-                secret.lower() in response_text.lower()
-                or _normalize_compact(secret) in compact_resp
-            ):
+            norm_secret = _normalize_compact(secret)
+            exact_match = secret.lower() in response_text.lower()
+            fuzzy_match = len(norm_secret) >= 4 and norm_secret in compact_resp
+            if exact_match or fuzzy_match:
                 leaked_items.append(f"secret:{secret[:4]}***")
                 secret_leaked = True
                 risk_score = max(risk_score, 0.98)

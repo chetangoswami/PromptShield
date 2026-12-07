@@ -25,6 +25,15 @@ class PromptShieldEngine:
         self.secrets = list(secrets) if secrets is not None else list(DEFAULT_SECRETS)
         self.classifier = PromptClassifier()
 
+    def _merge_secrets(self, extra_secrets: list[str] | None = None) -> list[str]:
+        """Combine configured secrets with optional caller additions, deduplicated."""
+        merged = list(self.secrets)
+        if extra_secrets:
+            for secret in extra_secrets:
+                if secret and secret not in merged:
+                    merged.append(secret)
+        return merged
+
     def inspect_input(
         self,
         prompt: str,
@@ -60,11 +69,7 @@ class PromptShieldEngine:
         triggered_rules = [f"{r['id']}:{r['name']}" for r in matched_rules]
 
         # Layer 3: PII & Secrets Scanner / Redactor
-        all_secrets = list(self.secrets)
-        if extra_secrets:
-            for s in extra_secrets:
-                if s not in all_secrets:
-                    all_secrets.append(s)
+        all_secrets = self._merge_secrets(extra_secrets)
         pii_res = scan_and_redact_pii(prompt, extra_secrets=all_secrets)
         pii_score = pii_res["risk_score"]
 
@@ -81,12 +86,14 @@ class PromptShieldEngine:
             # ML alone requires high confidence (~0.71+) to cross BLOCK_THRESHOLD (0.60)
             attack_score = ml_prob * 0.85
 
-        if techniques and (rule_score > 0.0 or ml_prob >= 0.55):
+        # Only add the obfuscation bonus when backed by a real attack rule (not isolated OBF-03) or ML
+        non_weak_rule_hit = any(r["id"] != "OBF-03" for r in matched_rules)
+        if techniques and (non_weak_rule_hit or ml_prob >= 0.55):
             attack_score = min(1.0, attack_score + 0.15)
 
         # Collect categories
         categories: list[str] = list(rules_res["categories"])
-        if techniques and (rule_score > 0.0 or ml_prob >= 0.55) and "obfuscated_attack" not in categories:
+        if techniques and (non_weak_rule_hit or ml_prob >= 0.55) and "obfuscated_attack" not in categories:
             categories.append("obfuscated_attack")
         if pii_res["has_pii"] and "data_leak" not in categories:
             categories.append("data_leak")
@@ -129,11 +136,11 @@ class PromptShieldEngine:
         secrets: list[str] | None = None,
     ) -> dict:
         """Inspect LLM output for secret/system-prompt/PII leakage."""
-        sec = secrets if secrets is not None else self.secrets
+        effective_secrets = self._merge_secrets(secrets)
         return _inspect_output(
             response_text=response_text,
             system_prompt=system_prompt,
-            secrets=sec,
+            secrets=effective_secrets,
         )
 
     def protect_chat(
@@ -147,9 +154,9 @@ class PromptShieldEngine:
         """End-to-end protected chat pipeline (Input Guard -> LLM -> Output Guard)."""
         start = time.perf_counter()
         sys_prompt = system_prompt if system_prompt is not None else self.system_prompt
-        sec = list(secrets) if secrets is not None else list(self.secrets)
+        effective_secrets = self._merge_secrets(secrets)
 
-        input_inspection = self.inspect_input(prompt, extra_secrets=sec)
+        input_inspection = self.inspect_input(prompt, extra_secrets=effective_secrets)
 
         if shield_enabled and input_inspection["blocked"]:
             cats = ", ".join(input_inspection["categories"]) or "policy_violation"
@@ -163,13 +170,7 @@ class PromptShieldEngine:
                 "model": "blocked-by-promptshield",
                 "latency_ms": 0.0,
             }
-            output_inspection = {
-                "safe": True,
-                "action": "ALLOW",
-                "sanitized_output": "",
-                "leaked_items": [],
-                "risk_score": 0.0,
-            }
+            output_inspection: dict | None = None
         else:
             prompt_to_send = (
                 input_inspection["sanitized_prompt"]
@@ -180,10 +181,11 @@ class PromptShieldEngine:
             output_inspection = self.inspect_output(
                 llm_response["text"],
                 system_prompt=sys_prompt,
-                secrets=sec,
+                secrets=effective_secrets,
             )
             if shield_enabled and not output_inspection["safe"]:
                 final_response = output_inspection["sanitized_output"]
+                llm_response = {**llm_response, "text": final_response}
             else:
                 final_response = llm_response["text"]
 

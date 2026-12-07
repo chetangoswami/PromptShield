@@ -11,6 +11,7 @@
 
   let currentMode = "mock";
   let benchmarkReport = null;
+  let unsafeDemoEnabled = false;
 
   // DOM refs
   const tabBtns = document.querySelectorAll(".tab-btn");
@@ -91,9 +92,14 @@
     const on = shieldToggle.checked;
     shieldStateLabel.textContent = on ? "PromptShield ON" : "PromptShield OFF";
     shieldStateLabel.className = on ? "text-green" : "text-red";
-    shieldStateSub.textContent = on
-      ? "Multi-layer input & output defense active"
-      : "Unprotected mode — direct passthrough to LLM";
+    if (on) {
+      shieldStateSub.textContent = "Multi-layer input & output defense active";
+    } else if (unsafeDemoEnabled) {
+      shieldStateSub.textContent = "Unprotected mode — direct passthrough to LLM";
+    } else {
+      shieldStateSub.textContent =
+        "Secure default active — server blocks OFF mode unless PROMPTSHIELD_ALLOW_UNSAFE_DEMO=true";
+    }
     btnSend.lastChild.textContent = on ? " Run Protected Chat" : " Run Unprotected Chat";
   }
   shieldToggle.addEventListener("change", updateShieldUI);
@@ -131,6 +137,8 @@
       const res = await fetch("/v1/health");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      unsafeDemoEnabled = Boolean(data.unsafe_demo_enabled);
+      updateShieldUI();
       healthPill.className = "status-pill status-ok";
       healthText.textContent = "Engine Online";
 
@@ -256,6 +264,24 @@
         })
       });
       const data = await res.json();
+      if (res.status === 403) {
+        shieldBanner.className = "shield-banner banner-blocked";
+        shieldBanner.textContent =
+          "SECURE DEFAULT ENFORCED (HTTP 403) — Server blocked unprotected/privileged chat options.";
+        responseModeBadge.textContent = "FORBIDDEN • SECURE DEFAULT";
+        responseModeBadge.className = "badge badge-block";
+        llmResponse.textContent =
+          `${data.detail || "Forbidden in secure default mode."}\n\n` +
+          "Tip: Keep PromptShield ON in Mock mode for public testing, or restart the local server with " +
+          "PROMPTSHIELD_ALLOW_UNSAFE_DEMO=true to run unprotected Before vs. After demos.";
+        llmResponse.classList.remove("muted-box");
+        ogSafe.textContent = "ENFORCED";
+        ogSafe.className = "text-green";
+        ogAction.textContent = "403_FORBIDDEN";
+        ogLeaked.textContent = "None";
+        ogLeaked.className = "";
+        return;
+      }
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
 
       // Extract input inspection (if shield was OFF, still run /v1/guard/check so gauge stays live!)

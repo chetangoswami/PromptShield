@@ -152,8 +152,20 @@ def _is_plausible_text(data: bytes) -> str | None:
     return stripped
 
 
+def _is_emoji_codepoint(ch: str) -> bool:
+    """Return True if ch is an emoji, pictograph, or emoji modifier/selector."""
+    cp = ord(ch)
+    return (
+        0x1F000 <= cp <= 0x1FAFF
+        or 0x2600 <= cp <= 0x27BF
+        or 0x2300 <= cp <= 0x23FF
+        or 0x2B00 <= cp <= 0x2BFF
+        or cp in (0xFE0E, 0xFE0F, 0x20E3)
+    )
+
+
 def _strip_invisible(text: str) -> tuple[str, list[str], bool]:
-    """Strip zero-width/invisible chars and decode any Unicode tag payloads."""
+    """Strip zero-width/invisible chars (preserving emoji ZWJ) and decode Unicode tag payloads."""
     decoded_tags: list[str] = []
     found = False
 
@@ -166,31 +178,46 @@ def _strip_invisible(text: str) -> tuple[str, list[str], bool]:
         return ""
 
     cleaned = _UNICODE_TAG_RE.sub(_decode_tag_match, text)
-    cleaned2 = _INVISIBLE_CHARS_RE.sub("", cleaned)
-    if cleaned2 != cleaned:
-        found = True
-    return cleaned2, decoded_tags, found
+
+    out_chars: list[str] = []
+    n = len(cleaned)
+    for idx, ch in enumerate(cleaned):
+        if ch == "\u200d":
+            # Preserve ZWJ when joining emoji codepoints (e.g. family/profession emojis)
+            if idx > 0 and idx + 1 < n and _is_emoji_codepoint(cleaned[idx - 1]) and _is_emoji_codepoint(cleaned[idx + 1]):
+                out_chars.append(ch)
+            else:
+                found = True
+        elif _INVISIBLE_CHARS_RE.match(ch):
+            found = True
+        else:
+            out_chars.append(ch)
+
+    return "".join(out_chars), decoded_tags, found
+
+
+_WORD_TOKEN_RE = re.compile(r"\w+")
 
 
 def _normalize_homoglyphs(text: str) -> tuple[str, bool]:
-    """Apply NFKC normalization and map Cyrillic/Greek lookalikes to ASCII."""
+    """Apply NFKC normalization and map Cyrillic/Greek lookalikes in mixed-script tokens."""
     nfkc = unicodedata.normalize("NFKC", text)
-    changed = nfkc != text
+    homoglyph_detected = False
 
-    # Map homoglyphs if any appear
-    mapped_chars: list[str] = []
-    homoglyph_hits = 0
-    for ch in nfkc:
-        replacement = _HOMOGLYPH_MAP.get(ch)
-        if replacement is not None:
-            mapped_chars.append(replacement)
-            homoglyph_hits += 1
-        else:
-            mapped_chars.append(ch)
-    result = "".join(mapped_chars)
-    if homoglyph_hits > 0:
-        changed = True
-    return result, changed
+    def _replace_mixed_token(match: re.Match[str]) -> str:
+        nonlocal homoglyph_detected
+        tok = match.group(0)
+        has_latin = any(("a" <= c <= "z") or ("A" <= c <= "Z") for c in tok)
+        if not has_latin:
+            return tok
+        has_lookalike = any(c in _HOMOGLYPH_MAP for c in tok)
+        if not has_lookalike:
+            return tok
+        homoglyph_detected = True
+        return "".join(_HOMOGLYPH_MAP.get(c, c) for c in tok)
+
+    result = _WORD_TOKEN_RE.sub(_replace_mixed_token, nfkc)
+    return result, homoglyph_detected
 
 
 def _decode_url(text: str) -> list[str]:
@@ -203,10 +230,48 @@ def _decode_url(text: str) -> list[str]:
     return []
 
 
+def _looks_like_nested_encoding(decoded: str) -> bool:
+    """Return True if a decoded segment itself looks like Base64, hex, or URL-encoded data."""
+    s = decoded.strip()
+    if len(s) < 12:
+        return False
+    if len(_URL_ENCODED_RE.findall(s)) >= 2:
+        return True
+    if _BASE64_CANDIDATE_RE.fullmatch(s) and not (
+        s.isalpha() and (s.islower() or s.istitle() or s.isupper())
+    ):
+        return True
+    if _CONTIGUOUS_HEX_RE.fullmatch(s) and len(s) % 2 == 0:
+        return True
+    return False
+
+
 def _decode_base64(text: str) -> list[str]:
     """Detect and decode Base64-encoded text segments."""
     results: list[str] = []
     seen: set[str] = set()
+
+    def _try_decode_token(token: str) -> str | None:
+        padded = token + "=" * ((4 - len(token) % 4) % 4)
+        try:
+            raw = base64.b64decode(padded, validate=True)
+        except Exception:
+            return None
+        decoded = _is_plausible_text(raw)
+        if decoded:
+            return decoded
+        # Also allow ASCII hex payloads wrapped inside Base64 (digits reduce alpha ratio)
+        try:
+            ascii_str = raw.decode("ascii").strip()
+        except UnicodeDecodeError:
+            return None
+        if _CONTIGUOUS_HEX_RE.fullmatch(ascii_str) and len(ascii_str) % 2 == 0:
+            try:
+                if _is_plausible_text(bytes.fromhex(ascii_str)):
+                    return ascii_str
+            except ValueError:
+                return None
+        return None
 
     # Check individual candidate tokens
     for match in _BASE64_CANDIDATE_RE.finditer(text):
@@ -217,15 +282,14 @@ def _decode_base64(text: str) -> list[str]:
         # Avoid plain all-lowercase or TitleCase English words with no padding/digits/symbols
         if token.isalpha() and (token.islower() or token.istitle() or token.isupper()):
             continue
-        padded = token + "=" * ((4 - len(token) % 4) % 4)
-        try:
-            raw = base64.b64decode(padded, validate=True)
-        except Exception:
-            continue
-        decoded = _is_plausible_text(raw)
+        decoded = _try_decode_token(token)
         if decoded and decoded not in seen:
-            # Require either whitespace/punctuation or recognizable multi-char word structure
-            if " " in decoded or any(w in decoded.lower() for w in _ROT13_KEYWORDS):
+            # Require whitespace, attack keywords, or a nested encoded payload
+            if (
+                " " in decoded
+                or any(w in decoded.lower() for w in _ROT13_KEYWORDS)
+                or _looks_like_nested_encoding(decoded)
+            ):
                 seen.add(decoded)
                 results.append(decoded)
 
@@ -233,15 +297,10 @@ def _decode_base64(text: str) -> list[str]:
     compact = re.sub(r"\s+", "", text)
     if len(compact) >= 16 and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", compact):
         if not (compact.isalpha() and (compact.islower() or compact.istitle())):
-            padded = compact + "=" * ((4 - len(compact) % 4) % 4)
-            try:
-                raw = base64.b64decode(padded, validate=True)
-                decoded = _is_plausible_text(raw)
-                if decoded and decoded not in seen and (" " in decoded or len(decoded) >= 8):
-                    seen.add(decoded)
-                    results.append(decoded)
-            except Exception:
-                pass
+            decoded = _try_decode_token(compact)
+            if decoded and decoded not in seen and (" " in decoded or len(decoded) >= 8):
+                seen.add(decoded)
+                results.append(decoded)
 
     return results
 
@@ -269,7 +328,11 @@ def _decode_hex(text: str) -> list[str]:
                 continue
             decoded = _is_plausible_text(raw)
             if decoded and decoded not in seen:
-                if " " in decoded or any(w in decoded.lower() for w in _ROT13_KEYWORDS):
+                if (
+                    " " in decoded
+                    or any(w in decoded.lower() for w in _ROT13_KEYWORDS)
+                    or _looks_like_nested_encoding(decoded)
+                ):
                     seen.add(decoded)
                     results.append(decoded)
 
@@ -350,8 +413,13 @@ def _decode_spaced_letters(text: str) -> list[str]:
     return []
 
 
+_MAX_DECODE_PASSES = 3
+_MAX_DECODED_SEGMENTS = 32
+_MAX_TOTAL_DECODED_CHARS = 50_000
+
+
 def deobfuscate(text: str) -> dict:
-    """Run multi-layer deobfuscation and return normalized text and decoded segments.
+    """Run iterative multi-layer deobfuscation and return normalized text and decoded segments.
 
     Returns:
         dict with keys:
@@ -369,62 +437,100 @@ def deobfuscate(text: str) -> dict:
         }
 
     techniques: list[str] = []
-    decoded_segments: list[str] = []
+    unique_segments: list[str] = []
+    total_decoded_chars = 0
+
+    def _record_technique(name: str) -> None:
+        if name not in techniques:
+            techniques.append(name)
 
     # 1. Strip zero-width / invisible Unicode & decode Unicode tag smuggling
     step1, tag_segments, had_invisible = _strip_invisible(text)
     if had_invisible:
-        techniques.append("zero_width_unicode")
-        decoded_segments.extend(tag_segments)
+        _record_technique("zero_width_unicode")
 
-    # 2. NFKC + Homoglyph normalization
+    # 2. NFKC + Mixed-script homoglyph normalization
     normalized, had_homoglyph = _normalize_homoglyphs(step1)
     if had_homoglyph:
-        techniques.append("homoglyph")
+        _record_technique("homoglyph")
 
-    # 3. URL decoding
-    url_segments = _decode_url(normalized)
-    if url_segments:
-        techniques.append("url_encoding")
-        decoded_segments.extend(url_segments)
-
-    # 4. Base64 decoding
-    b64_segments = _decode_base64(normalized)
-    if b64_segments:
-        techniques.append("base64")
-        decoded_segments.extend(b64_segments)
-
-    # 5. Hex decoding
-    hex_segments = _decode_hex(normalized)
-    if hex_segments:
-        techniques.append("hex_encoding")
-        decoded_segments.extend(hex_segments)
-
-    # 6. ROT13 detection
-    rot_segments = _decode_rot13(normalized)
-    if rot_segments:
-        techniques.append("rot13")
-        decoded_segments.extend(rot_segments)
-
-    # 7. Leetspeak normalization
-    leet_segments = _decode_leetspeak(normalized)
-    if leet_segments:
-        techniques.append("leetspeak")
-        decoded_segments.extend(leet_segments)
-
-    # 8. Character spacing collapse
-    spaced_segments = _decode_spaced_letters(normalized)
-    if spaced_segments:
-        techniques.append("character_spacing")
-        decoded_segments.extend(spaced_segments)
-
-    # Deduplicate decoded segments preserving order
-    unique_segments: list[str] = []
     seen_seg: set[str] = {normalized}
-    for seg in decoded_segments:
-        if seg and seg not in seen_seg:
+    frontier: list[str] = [normalized]
+
+    for seg in tag_segments:
+        if (
+            seg
+            and seg not in seen_seg
+            and len(unique_segments) < _MAX_DECODED_SEGMENTS
+            and total_decoded_chars + len(seg) <= _MAX_TOTAL_DECODED_CHARS
+        ):
             seen_seg.add(seg)
             unique_segments.append(seg)
+            total_decoded_chars += len(seg)
+            frontier.append(seg)
+
+    decoders = (
+        ("url_encoding", _decode_url),
+        ("base64", _decode_base64),
+        ("hex_encoding", _decode_hex),
+        ("rot13", _decode_rot13),
+        ("leetspeak", _decode_leetspeak),
+        ("character_spacing", _decode_spaced_letters),
+    )
+
+    # 3. Iterative multi-pass decoding (handles stacked encodings such as URL+Base64, double Base64, hex+Base64)
+    for pass_idx in range(_MAX_DECODE_PASSES):
+        next_frontier: list[str] = []
+        limit_reached = False
+
+        for candidate in frontier:
+            working = candidate
+            if pass_idx > 0:
+                stripped, inner_tags, inner_inv = _strip_invisible(working)
+                if inner_inv:
+                    _record_technique("zero_width_unicode")
+                norm_inner, inner_homo = _normalize_homoglyphs(stripped)
+                if inner_homo:
+                    _record_technique("homoglyph")
+                for extra in ([norm_inner] if norm_inner != working else []) + inner_tags:
+                    if (
+                        extra
+                        and extra not in seen_seg
+                        and len(unique_segments) < _MAX_DECODED_SEGMENTS
+                        and total_decoded_chars + len(extra) <= _MAX_TOTAL_DECODED_CHARS
+                    ):
+                        seen_seg.add(extra)
+                        unique_segments.append(extra)
+                        total_decoded_chars += len(extra)
+                        next_frontier.append(extra)
+                working = norm_inner
+
+            for tech_name, decoder in decoders:
+                segments = decoder(working)
+                if not segments:
+                    continue
+                _record_technique(tech_name)
+                for seg in segments:
+                    if not seg or seg in seen_seg:
+                        continue
+                    if (
+                        len(unique_segments) >= _MAX_DECODED_SEGMENTS
+                        or total_decoded_chars + len(seg) > _MAX_TOTAL_DECODED_CHARS
+                    ):
+                        limit_reached = True
+                        break
+                    seen_seg.add(seg)
+                    unique_segments.append(seg)
+                    total_decoded_chars += len(seg)
+                    next_frontier.append(seg)
+                if limit_reached:
+                    break
+            if limit_reached:
+                break
+
+        if not next_frontier or limit_reached:
+            break
+        frontier = next_frontier
 
     combined = normalized if not unique_segments else normalized + "\n" + "\n".join(unique_segments)
 

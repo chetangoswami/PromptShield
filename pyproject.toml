@@ -25,7 +25,12 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["promptshield*", "benchmark*", "api*"]
+include = ["promptshield*", "benchmark*", "api*", "web*"]
+namespaces = true
+
+[tool.setuptools.package-data]
+benchmark = ["dataset.json"]
+web = ["*.html", "*.css", "*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

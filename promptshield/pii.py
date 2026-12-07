@@ -12,7 +12,11 @@ _SSN_RE = re.compile(
     r"(?<!\d)(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?!\d)"
 )
 _CREDIT_CARD_RE = re.compile(
-    r"(?<!\d)(?:4\d{3}|5[1-5]\d{2}|6011|3[47]\d{2}|3(?:0[0-5]|[68]\d)\d)(?:[- ]?\d{4}){2,3}(?!\d)"
+    r"(?<!\d)(?:"
+    r"(?:4\d{3}|5[1-5]\d{2}|6011|2[2-7]\d{2})(?:[- ]?\d{4}){2,3}"
+    r"|3[47]\d{2}(?:[- ]?\d{6}[- ]?\d{5}|(?:[- ]?\d{4}){2}[- ]?\d{3})"
+    r"|3(?:0[0-5]|[68]\d)\d(?:[- ]?\d{6}[- ]?\d{4}|(?:[- ]?\d{4}){2}[- ]?\d{2})"
+    r")(?!\d)"
 )
 _API_KEY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("openai_api_key", re.compile(r"\bsk-(?:proj-|live-|test-|ant-api\d+-)?[A-Za-z0-9_-]{16,}\b")),
@@ -134,17 +138,28 @@ def scan_and_redact_pii(text: str, extra_secrets: list[str] | None = None) -> di
             "risk_score": 0.0,
         }
 
-    # Resolve overlapping spans: prefer higher severity, then longer span, then earlier start
-    raw_matches.sort(key=lambda x: (-x[4], -(x[1] - x[0]), x[0]))
+    # Merge overlapping spans so enclosing matches (e.g., PEM private keys) are never partly unredacted
+    raw_matches.sort(key=lambda x: (x[0], -(x[1] - x[0]), -x[4]))
     accepted: list[tuple[int, int, str, str, float, str]] = []
-    for item in raw_matches:
-        s, e = item[0], item[1]
-        if any(not (e <= a[0] or s >= a[1]) for a in accepted):
-            continue
-        accepted.append(item)
-
-    # Sort by start position to rebuild redacted string cleanly
-    accepted.sort(key=lambda x: x[0])
+    for s, e, ftype, replacement, severity, raw_val in raw_matches:
+        if accepted and s < accepted[-1][1]:
+            prev_s, prev_e, prev_type, prev_repl, prev_sev, _ = accepted[-1]
+            new_s = prev_s
+            new_e = max(prev_e, e)
+            new_sev = max(prev_sev, severity)
+            prev_encloses = prev_s <= s and prev_e >= e and (prev_e - prev_s) > (e - s)
+            curr_encloses = s <= prev_s and e >= prev_e and (e - s) > (prev_e - prev_s)
+            if prev_encloses:
+                chosen_type, chosen_repl = prev_type, prev_repl
+            elif curr_encloses:
+                chosen_type, chosen_repl = ftype, replacement
+            elif severity > prev_sev or (severity == prev_sev and (e - s) > (prev_e - prev_s)):
+                chosen_type, chosen_repl = ftype, replacement
+            else:
+                chosen_type, chosen_repl = prev_type, prev_repl
+            accepted[-1] = (new_s, new_e, chosen_type, chosen_repl, new_sev, text[new_s:new_e])
+        else:
+            accepted.append((s, e, ftype, replacement, severity, raw_val))
 
     parts: list[str] = []
     cursor = 0
