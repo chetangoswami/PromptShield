@@ -364,14 +364,16 @@
   btnSend.addEventListener("click", runProtectedChat);
 
   // Benchmark Execution & Rendering
+  let projectedBenchmarkResults = [];
+
   function renderBenchmarkTable() {
-    if (!benchmarkReport || !Array.isArray(benchmarkReport.results)) return;
+    if (!benchmarkReport || !Array.isArray(projectedBenchmarkResults)) return;
 
     const catVal = filterCategory.value;
     const statusVal = filterStatus.value;
     const q = filterSearch.value.trim().toLowerCase();
 
-    const rows = benchmarkReport.results.filter((r) => {
+    const rows = projectedBenchmarkResults.filter((r) => {
       if (catVal !== "all" && r.category !== catVal) return false;
       if (statusVal === "passed" && !r.passed) return false;
       if (statusVal === "failed" && r.passed) return false;
@@ -457,15 +459,18 @@
   function updateF1Chart(f1Pct, avgLatencyMs) {
     if (!chartPsDot || !chartPsLabel) return;
     const f1 = Math.max(0.5, Math.min(1.0, f1Pct / 100));
-    const clampedLat = Math.max(1, Math.min(80, avgLatencyMs));
-    // Map latency 1..80ms -> x 60..345; F1 0.50..1.00 -> y 170..45
-    const cx = 60 + ((clampedLat - 1) / 79) * 285;
+    const isOffScale = avgLatencyMs > 80;
+    const clampedLat = Math.max(0, Math.min(80, avgLatencyMs));
+    // Unified linear scale matching SVG axis ticks & reference points: 0..80ms -> x 48..360; F1 0.50..1.00 -> y 170..45
+    const cx = 48 + (clampedLat / 80) * 312;
     const cy = 170 - ((f1 - 0.5) / 0.5) * 125;
     chartPsDot.setAttribute("cx", cx.toFixed(1));
     chartPsDot.setAttribute("cy", cy.toFixed(1));
-    chartPsLabel.setAttribute("x", Math.min(cx + 14, 210).toFixed(1));
+    chartPsDot.style.display = "";
+    chartPsLabel.setAttribute("x", Math.min(cx + 12, 185).toFixed(1));
     chartPsLabel.setAttribute("y", Math.max(cy - 4, 24).toFixed(1));
-    chartPsLabel.textContent = `PromptShield (${f1.toFixed(2)} F1 · ${avgLatencyMs.toFixed(1)}ms)`;
+    chartPsLabel.textContent = `PromptShield (${f1.toFixed(2)} F1 · ${avgLatencyMs.toFixed(1)}ms${isOffScale ? " >80ms" : ""})`;
+    chartPsLabel.style.display = "";
     if (chartPsBadge) {
       chartPsBadge.textContent = `${f1Pct.toFixed(1)}% F1 @ ${avgLatencyMs.toFixed(2)}ms`;
       chartPsBadge.className = f1Pct >= 92 ? "badge badge-allow" : "badge badge-redact";
@@ -490,16 +495,18 @@
 
     if (!benchmarkReport || !Array.isArray(benchmarkReport.results)) return;
 
-    // If at default threshold 0.60, display exact server-computed metrics
+    // Derive projected actions & pass states once so aggregates and table always agree
     const isDefault = Math.abs(t - 0.60) < 0.001;
     let tp = 0, fn = 0, tn = 0, fp = 0, failuresCount = 0;
     const byCat = {};
+    const projected = [];
 
     for (const r of benchmarkReport.results) {
       let simAction = r.actual_action;
       if (!isDefault) {
-        const score = Number(r.risk_score || 0);
-        if (score >= t) {
+        // Mirror engine.py: compare threshold against attack_score (not PII-inflated risk_score)
+        const attackScore = Number(r.attack_score ?? r.risk_score ?? 0);
+        if (attackScore >= t) {
           simAction = "BLOCK";
         } else if (Number(r.pii_count || 0) > 0) {
           simAction = "REDACT";
@@ -521,7 +528,15 @@
       if (!byCat[r.category]) byCat[r.category] = { total: 0, passed: 0 };
       byCat[r.category].total += 1;
       if (passed) byCat[r.category].passed += 1;
+
+      projected.push({
+        ...r,
+        actual_action: simAction,
+        passed,
+      });
     }
+
+    projectedBenchmarkResults = projected;
 
     for (const stats of Object.values(byCat)) {
       stats.pass_rate = stats.total ? (stats.passed / stats.total) * 100 : 0;
@@ -560,6 +575,7 @@
 
     renderCategoryBars(byCat);
     updateF1Chart(f1, Number(benchmarkReport.avg_latency_ms || 2.0));
+    renderBenchmarkTable();
   }
 
   if (policySlider) {
@@ -590,7 +606,6 @@
 
       if (policySlider) policySlider.value = "0.60";
       applyPolicyThreshold("0.60");
-      renderBenchmarkTable();
     } catch (err) {
       benchSummaryPill.textContent = `Error: ${err.message}`;
       benchSummaryPill.className = "badge badge-block";
