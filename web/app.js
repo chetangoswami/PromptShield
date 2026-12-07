@@ -76,13 +76,14 @@
       .replace(/"/g, "&quot;");
   }
 
-  // Tab switching (click + WCAG 2.1 AA ArrowLeft/ArrowRight keyboard navigation)
+  // Tab switching (click + WCAG 2.1 AA roving tabindex & Arrow/Home/End keyboard navigation)
   function activateTab(btn) {
     const target = btn.dataset.tab;
     tabBtns.forEach((b) => {
       const active = b.dataset.tab === target;
       b.classList.toggle("active", active);
       b.setAttribute("aria-selected", String(active));
+      b.setAttribute("tabindex", active ? "0" : "-1");
     });
     tabPanels.forEach((panel) => {
       panel.classList.toggle("active", panel.id === `tab-${target}`);
@@ -93,9 +94,18 @@
   tabBtnList.forEach((btn, idx) => {
     btn.addEventListener("click", () => activateTab(btn));
     btn.addEventListener("keydown", (ev) => {
-      if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+      let nextIdx = null;
+      if (ev.key === "ArrowRight") {
+        nextIdx = (idx + 1) % tabBtnList.length;
+      } else if (ev.key === "ArrowLeft") {
+        nextIdx = (idx - 1 + tabBtnList.length) % tabBtnList.length;
+      } else if (ev.key === "Home") {
+        nextIdx = 0;
+      } else if (ev.key === "End") {
+        nextIdx = tabBtnList.length - 1;
+      }
+      if (nextIdx !== null) {
         ev.preventDefault();
-        const nextIdx = (idx + (ev.key === "ArrowRight" ? 1 : -1) + tabBtnList.length) % tabBtnList.length;
         tabBtnList[nextIdx].focus();
         activateTab(tabBtnList[nextIdx]);
       }

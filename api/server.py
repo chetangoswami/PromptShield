@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -103,6 +105,23 @@ app = FastAPI(
     description="Real-time LLM Prompt Injection & Data-Leak Firewall",
     version="2.0.0",
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _sanitized_validation_exception_handler(
+    _request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Return 422 validation errors without echoing raw request input values (e.g., secrets)."""
+    sanitized_errors = [
+        {
+            "loc": err.get("loc", ()),
+            "msg": err.get("msg", "Validation error"),
+            "type": err.get("type", "value_error"),
+        }
+        for err in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": sanitized_errors})
+
 
 app.add_middleware(
     CORSMiddleware,

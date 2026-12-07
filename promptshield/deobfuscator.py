@@ -441,7 +441,6 @@ class _DeobfuscationState:
             len(self.unique_segments) >= _MAX_DECODED_SEGMENTS
             or self.total_chars + len(seg) > _MAX_TOTAL_DECODED_CHARS
         ):
-            self.limit_reached = True
             return False
         self.seen.add(seg)
         self.unique_segments.append(seg)
@@ -469,6 +468,7 @@ class _DeobfuscationState:
             self.record_technique(tech_name)
             for seg in segments:
                 if not self.add_segment(seg, next_frontier):
+                    self.limit_reached = True
                     return
 
 

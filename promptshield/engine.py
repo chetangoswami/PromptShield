@@ -98,10 +98,11 @@ class PromptShieldEngine:
             (has_backed_obf, "obfuscated_attack"),
             (session_info["crescendo_detected"], "multi_turn_crescendo"),
             (pii_res["has_pii"], "data_leak"),
-            (attack_score >= BLOCK_THRESHOLD and not categories, "ml_detected_attack"),
         ):
             if cond and label not in categories:
                 categories.append(label)
+        if attack_score >= BLOCK_THRESHOLD and not categories:
+            categories.append("ml_detected_attack")
 
         action, blocked, risk_score = self._decide_action(
             attack_score, pii_res["has_pii"], pii_res["risk_score"]

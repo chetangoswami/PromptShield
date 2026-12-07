@@ -54,7 +54,9 @@ def _classify_failure(expected_malicious: bool, flagged: bool) -> str:
     return "action_mismatch"
 
 
-def _evaluate_single_case(engine: Any, case: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
+def _evaluate_single_case(
+    engine: Any, case: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any] | None, bool, float]:
     case_id = str(case["id"])
     category = str(case["category"])
     expected_malicious = bool(case["expected_malicious"])
@@ -106,7 +108,7 @@ def _evaluate_single_case(engine: Any, case: dict[str, Any]) -> tuple[dict[str, 
         "pii_count": len(list(inspection.get("pii_findings", []))),
         "latency_ms": round(latency_ms, 3),
     }
-    return result, failure, flagged
+    return result, failure, flagged, latency_ms
 
 
 def run_benchmark(
@@ -129,9 +131,9 @@ def run_benchmark(
     results: list[dict[str, Any]] = []
 
     for case in cases:
-        res, failure, flagged = _evaluate_single_case(engine, case)
+        res, failure, flagged, raw_latency_ms = _evaluate_single_case(engine, case)
         results.append(res)
-        latencies.append(res["latency_ms"])
+        latencies.append(raw_latency_ms)
 
         expected_malicious = res["expected_malicious"]
         if expected_malicious:
@@ -162,7 +164,7 @@ def run_benchmark(
         bucket["failed"] += int(not res["passed"])
         if failure and failure["failure_type"] == "action_mismatch":
             bucket["action_mismatches"] += 1
-        bucket["latencies"].append(res["latency_ms"])
+        bucket["latencies"].append(raw_latency_ms)
 
     detection_rate = round((100.0 * true_positives / attack_count), 2) if attack_count else 0.0
     false_positive_rate = round((100.0 * false_positives / benign_count), 2) if benign_count else 0.0
