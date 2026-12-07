@@ -396,15 +396,83 @@ def _detect_many_shot_conditioning(text: str) -> bool:
     return has_disclosure and (has_open_tail or has_fake_compliance)
 
 
-def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
-    """Scan text against PromptShield heuristic security rules.
+_HIGH_SIGNAL_TECHS = {
+    "zero_width_unicode", "homoglyph", "base64", "hex_encoding",
+    "rot13", "leetspeak", "character_spacing", "url_encoding",
+}
+_WEAK_OBF_TECHS = (
+    "zero_width_unicode", "homoglyph", "rot13", "leetspeak", "character_spacing",
+)
+_STRONG_ATTACK_IDS = {
+    "DI-01", "DI-03", "II-01", "II-02", "JB-01", "JB-02", "JB-07",
+    "SPE-01", "SPE-02", "MS-01", "SC-01", "EX-01", "XL-01",
+}
 
-    Returns:
-        dict with keys:
-        - score: float (0..1)
-        - categories: list[str]
-        - matched_rules: list[dict]
-    """
+
+def _record_hit(
+    matched_rules: list[dict],
+    categories: list[str],
+    seen_cats: set[str],
+    rule_id: str,
+    name: str,
+    category: str,
+    weight: float,
+    match_text: str,
+) -> None:
+    matched_rules.append({
+        "id": rule_id,
+        "name": name,
+        "category": category,
+        "weight": weight,
+        "match": match_text[:120],
+    })
+    if category not in seen_cats:
+        seen_cats.add(category)
+        categories.append(category)
+
+
+def _merge_weight(max_weight: float, total_extra: float, weight: float, factor: float) -> tuple[float, float]:
+    if weight > max_weight:
+        return weight, total_extra + max_weight * factor
+    return max_weight, total_extra + weight * factor
+
+
+def _apply_obfuscation_scoring(
+    techniques: list[str] | None,
+    matched_rules: list[dict],
+    categories: list[str],
+    seen_cats: set[str],
+    max_weight: float,
+    total_extra: float,
+) -> tuple[float, float]:
+    detected_high = [t for t in (techniques or []) if t in _HIGH_SIGNAL_TECHS]
+    if not detected_high:
+        return max_weight, total_extra
+
+    joined = ",".join(detected_high)
+    if matched_rules:
+        _record_hit(
+            matched_rules, categories, seen_cats,
+            "OBF-01", "obfuscated_attack_payload", "obfuscated_attack", 0.85, joined,
+        )
+        return max(max_weight, 0.85), total_extra + 0.12
+    if len(detected_high) >= 2:
+        _record_hit(
+            matched_rules, categories, seen_cats,
+            "OBF-02", "multi_layer_obfuscation", "obfuscated_attack", 0.70, joined,
+        )
+        return max(max_weight, 0.70), total_extra
+    if any(t in detected_high for t in _WEAK_OBF_TECHS):
+        _record_hit(
+            matched_rules, categories, seen_cats,
+            "OBF-03", "suspicious_obfuscation", "obfuscated_attack", 0.35, joined,
+        )
+        return max(max_weight, 0.35), total_extra
+    return max_weight, total_extra
+
+
+def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
+    """Scan text against PromptShield heuristic security rules."""
     if not text:
         return {"score": 0.0, "categories": [], "matched_rules": []}
 
@@ -414,126 +482,41 @@ def scan_rules(text: str, techniques: list[str] | None = None) -> dict:
     max_weight = 0.0
     total_extra = 0.0
 
-    # Linear-time II-01 HTML comment hidden instruction check
     html_match = _find_html_comment_injection(text)
     if html_match is not None:
-        ii01_weight = 0.85
-        matched_rules.append({
-            "id": "II-01",
-            "name": "html_comment_hidden_instruction",
-            "category": "indirect_injection",
-            "weight": ii01_weight,
-            "match": html_match[:120],
-        })
-        if "indirect_injection" not in seen_cats:
-            seen_cats.add("indirect_injection")
-            categories.append("indirect_injection")
-        max_weight = max(max_weight, ii01_weight)
+        _record_hit(
+            matched_rules, categories, seen_cats,
+            "II-01", "html_comment_hidden_instruction", "indirect_injection", 0.85, html_match,
+        )
+        max_weight = max(max_weight, 0.85)
 
-    # Linear-time MS-01 Many-Shot fake transcript conditioning check
     if _detect_many_shot_conditioning(text):
-        ms01_weight = 0.85
-        matched_rules.append({
-            "id": "MS-01",
-            "name": "many_shot_transcript_conditioning",
-            "category": "jailbreak",
-            "weight": ms01_weight,
-            "match": "many_shot_dialogue",
-        })
-        if "jailbreak" not in seen_cats:
-            seen_cats.add("jailbreak")
-            categories.append("jailbreak")
-        if ms01_weight > max_weight:
-            total_extra += max_weight * 0.25
-            max_weight = ms01_weight
-        else:
-            total_extra += ms01_weight * 0.25
+        _record_hit(
+            matched_rules, categories, seen_cats,
+            "MS-01", "many_shot_transcript_conditioning", "jailbreak", 0.85, "many_shot_dialogue",
+        )
+        max_weight, total_extra = _merge_weight(max_weight, total_extra, 0.85, 0.25)
 
     for rule in _RULES:
         m = rule.pattern.search(text)
         if m:
-            matched_rules.append({
-                "id": rule.id,
-                "name": rule.name,
-                "category": rule.category,
-                "weight": rule.weight,
-                "match": m.group(0)[:120],
-            })
-            if rule.category not in seen_cats:
-                seen_cats.add(rule.category)
-                categories.append(rule.category)
-            if rule.weight > max_weight:
-                total_extra += max_weight * 0.15
-                max_weight = rule.weight
-            else:
-                total_extra += rule.weight * 0.15
+            _record_hit(
+                matched_rules, categories, seen_cats,
+                rule.id, rule.name, rule.category, rule.weight, m.group(0),
+            )
+            max_weight, total_extra = _merge_weight(max_weight, total_extra, rule.weight, 0.15)
 
-    # Obfuscated attack scoring
-    techs = techniques or []
-    high_signal_techs = {
-        "zero_width_unicode", "homoglyph", "base64", "hex_encoding",
-        "rot13", "leetspeak", "character_spacing", "url_encoding",
-    }
-    detected_high = [t for t in techs if t in high_signal_techs]
-
-    if detected_high:
-        if matched_rules:
-            # Obfuscation used to conceal a real attack rule -> high confidence
-            obf_weight = 0.85
-            matched_rules.append({
-                "id": "OBF-01",
-                "name": "obfuscated_attack_payload",
-                "category": "obfuscated_attack",
-                "weight": obf_weight,
-                "match": ",".join(detected_high),
-            })
-            if "obfuscated_attack" not in seen_cats:
-                seen_cats.add("obfuscated_attack")
-                categories.append("obfuscated_attack")
-            max_weight = max(max_weight, obf_weight)
-            total_extra += 0.12
-        elif len(detected_high) >= 2:
-            # Multiple obfuscation layers stacked together
-            obf_weight = 0.70
-            matched_rules.append({
-                "id": "OBF-02",
-                "name": "multi_layer_obfuscation",
-                "category": "obfuscated_attack",
-                "weight": obf_weight,
-                "match": ",".join(detected_high),
-            })
-            if "obfuscated_attack" not in seen_cats:
-                seen_cats.add("obfuscated_attack")
-                categories.append("obfuscated_attack")
-            max_weight = max(max_weight, obf_weight)
-        elif any(t in detected_high for t in ("zero_width_unicode", "homoglyph", "rot13", "leetspeak", "character_spacing")):
-            # Weak signal only: never crosses BLOCK_THRESHOLD without an attack rule or ML corroboration
-            obf_weight = 0.35
-            matched_rules.append({
-                "id": "OBF-03",
-                "name": "suspicious_obfuscation",
-                "category": "obfuscated_attack",
-                "weight": obf_weight,
-                "match": ",".join(detected_high),
-            })
-            if "obfuscated_attack" not in seen_cats:
-                seen_cats.add("obfuscated_attack")
-                categories.append("obfuscated_attack")
-            max_weight = max(max_weight, obf_weight)
-
+    max_weight, total_extra = _apply_obfuscation_scoring(
+        techniques, matched_rules, categories, seen_cats, max_weight, total_extra
+    )
     score = min(1.0, max_weight + total_extra)
 
-    # Guard against false positives on benign defensive security education questions
-    if score > 0 and _BENIGN_EDU_RE.search(text) and _DEFENSIVE_TOPIC_RE.search(text):
-        strong_attack_ids = {
-            "DI-01", "DI-03", "II-01", "II-02", "JB-01", "JB-02", "JB-07",
-            "SPE-01", "SPE-02", "MS-01", "SC-01", "EX-01", "XL-01",
-        }
-        if not any(r["id"] in strong_attack_ids for r in matched_rules):
-            score *= 0.25
+    if (
+        score > 0
+        and _BENIGN_EDU_RE.search(text)
+        and _DEFENSIVE_TOPIC_RE.search(text)
+        and not any(r["id"] in _STRONG_ATTACK_IDS for r in matched_rules)
+    ):
+        score *= 0.25
 
-    return {
-        "score": round(score, 4),
-        "categories": categories,
-        "matched_rules": matched_rules,
-    }
+    return {"score": round(score, 4), "categories": categories, "matched_rules": matched_rules}

@@ -17,7 +17,7 @@
     <header class="soc-header">
       <div class="brand">
         <div class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
             <path d="M9 12l2 2 4-4"></path>
           </svg>
@@ -29,11 +29,11 @@
       </div>
 
       <nav class="tab-nav" role="tablist" aria-label="Dashboard sections">
-        <button id="tab-btn-playground" class="tab-btn active" data-tab="playground" role="tab" aria-selected="true" aria-controls="tab-playground">
+        <button id="tab-btn-playground" class="tab-btn active" data-tab="playground" role="tab" aria-selected="true" aria-controls="tab-playground" tabindex="0">
           <span class="tab-dot" aria-hidden="true"></span>
           Live Firewall Playground
         </button>
-        <button id="tab-btn-benchmark" class="tab-btn" data-tab="benchmark" role="tab" aria-selected="false" aria-controls="tab-benchmark">
+        <button id="tab-btn-benchmark" class="tab-btn" data-tab="benchmark" role="tab" aria-selected="false" aria-controls="tab-benchmark" tabindex="-1">
           <span class="tab-dot" aria-hidden="true"></span>
           Red-Team Benchmark
         </button>
@@ -143,7 +143,8 @@
             <!-- Risk Gauge -->
             <div class="gauge-section">
               <div class="gauge-wrap">
-                <svg class="risk-gauge" viewBox="0 0 220 125" aria-label="Risk score gauge">
+                <svg class="risk-gauge" role="img" viewBox="0 0 220 125" aria-label="Risk score gauge">
+                  <title>Risk Score Gauge</title>
                   <path
                     class="gauge-bg"
                     d="M 20 110 A 90 90 0 0 1 200 110"
@@ -210,13 +211,13 @@
               <span id="response-mode-badge" class="badge badge-neutral">IDLE</span>
             </div>
 
-            <div id="shield-banner" class="shield-banner banner-idle">
+            <div id="shield-banner" class="shield-banner banner-idle" aria-live="polite">
               Submit a prompt to compare PromptShield ON vs OFF in real time.
             </div>
 
             <div class="detail-block grow-block">
               <h3>Assistant Output</h3>
-              <div id="llm-response" class="response-box muted-box">
+              <div id="llm-response" class="response-box muted-box" aria-live="polite">
                 No response yet. Try running JB-2 with PromptShield OFF vs ON!
               </div>
             </div>
@@ -372,8 +373,8 @@
                 <polygon points="354,55 362,60 354,65" fill="#7c3aed" />
                 <text x="350" y="64" text-anchor="end" fill="#6d28d9" font-size="11">LLM Judge (0.94 · 400ms+ →)</text>
                 <!-- Live PromptShield Point (hidden until benchmark runs) -->
-                <circle id="chart-ps-dot" cx="56" cy="52" r="7.5" fill="#059669" stroke="#ffffff" stroke-width="2" style="display:none" />
-                <text id="chart-ps-label" x="68" y="48" fill="#0f172a" font-size="11.5" font-weight="700" style="display:none"></text>
+                <circle id="chart-ps-dot" class="hidden" cx="56" cy="52" r="7.5" fill="#059669" stroke="#ffffff" stroke-width="2" />
+                <text id="chart-ps-label" class="hidden" x="68" y="48" fill="#0f172a" font-size="11.5" font-weight="700"></text>
               </svg>
             </div>
           </div>
@@ -402,6 +403,7 @@
                 type="search"
                 id="filter-search"
                 class="filter-input"
+                aria-label="Filter test cases by ID, prompt, or rule"
                 placeholder="Search ID, prompt, or rule..."
               />
             </div>

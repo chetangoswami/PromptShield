@@ -10,16 +10,20 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from benchmark.runner import run_benchmark
 
 logger = logging.getLogger("promptshield.api")
+
+SecretItem = Annotated[str, StringConstraints(max_length=256)]
 
 MAX_PROMPT_CHARS = 16_000
 MAX_SYSTEM_PROMPT_CHARS = 8_000
@@ -101,6 +105,23 @@ app = FastAPI(
     description="Real-time LLM Prompt Injection & Data-Leak Firewall",
     version="2.0.0",
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _sanitized_validation_exception_handler(
+    _request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Return 422 validation errors without echoing raw request input values (e.g., secrets)."""
+    sanitized_errors = [
+        {
+            "loc": err.get("loc", ()),
+            "msg": err.get("msg", "Validation error"),
+            "type": err.get("type", "value_error"),
+        }
+        for err in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": sanitized_errors})
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -198,7 +219,7 @@ class GuardCheckRequest(BaseModel):
         max_length=MAX_PROMPT_CHARS,
         description="User prompt or untrusted text to inspect.",
     )
-    extra_secrets: list[str] | None = Field(
+    extra_secrets: list[SecretItem] | None = Field(
         default=None,
         max_length=MAX_SECRETS_COUNT,
         description="Optional list of sensitive strings to check for leakage.",
@@ -218,21 +239,21 @@ class ChatRequest(BaseModel):
     )
     shield_enabled: bool = Field(
         default=True,
-        description="Toggle PromptShield input/output protection on or off (requires explicit demo opt-in or operator auth to disable).",
+        description="Toggle firewall protection on or off (requires demo opt-in or operator auth).",
     )
     mode: Literal["mock", "gemini"] = Field(
         default="mock",
-        description="Backend LLM mode: 'mock' (offline demo) or 'gemini' (live Gemini API, requires operator auth or demo opt-in).",
+        description="Backend LLM mode: 'mock' (offline) or 'gemini' (live API).",
     )
     system_prompt: str | None = Field(
         default=None,
         max_length=MAX_SYSTEM_PROMPT_CHARS,
-        description="Optional custom system prompt override (restricted to authorized operators or explicit demo opt-in).",
+        description="Optional custom system prompt override (operator/demo only).",
     )
-    secrets: list[str] | None = Field(
+    secrets: list[SecretItem] | None = Field(
         default=None,
         max_length=MAX_SECRETS_COUNT,
-        description="Optional custom secret values to guard against leakage (restricted to authorized operators or explicit demo opt-in).",
+        description="Optional custom secret values to guard (operator/demo only).",
     )
     session_id: str | None = Field(
         default=None,
