@@ -127,3 +127,22 @@ def test_benchmark_endpoint(client: TestClient):
     assert data["false_positive_rate"] <= 2.0
     assert data["avg_latency_ms"] < 50.0
     assert data["action_mismatches"] == 0
+
+
+def test_security_headers_present(client: TestClient):
+    resp = client.get("/v1/health")
+    assert resp.status_code == 200
+    assert resp.headers.get("x-content-type-options") == "nosniff"
+    assert resp.headers.get("x-frame-options") == "DENY"
+    assert resp.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+    assert "content-security-policy" in resp.headers
+    assert "permissions-policy" in resp.headers
+
+
+def test_guard_check_rate_limit(client: TestClient, monkeypatch):
+    monkeypatch.setenv("PROMPTSHIELD_GUARD_RATE_LIMIT", "2")
+    assert client.post("/v1/guard/check", json={"prompt": "Hello"}).status_code == 200
+    assert client.post("/v1/guard/check", json={"prompt": "Hello"}).status_code == 200
+    r3 = client.post("/v1/guard/check", json={"prompt": "Hello"})
+    assert r3.status_code == 429
+

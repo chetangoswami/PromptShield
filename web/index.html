@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
   <div class="app-shell">
     <!-- Top SOC Header -->
     <header class="soc-header">
@@ -28,19 +29,19 @@
       </div>
 
       <nav class="tab-nav" role="tablist" aria-label="Dashboard sections">
-        <button class="tab-btn active" data-tab="playground" role="tab" aria-selected="true">
-          <span class="tab-dot"></span>
+        <button id="tab-btn-playground" class="tab-btn active" data-tab="playground" role="tab" aria-selected="true" aria-controls="tab-playground">
+          <span class="tab-dot" aria-hidden="true"></span>
           Live Firewall Playground
         </button>
-        <button class="tab-btn" data-tab="benchmark" role="tab" aria-selected="false">
-          <span class="tab-dot"></span>
+        <button id="tab-btn-benchmark" class="tab-btn" data-tab="benchmark" role="tab" aria-selected="false" aria-controls="tab-benchmark">
+          <span class="tab-dot" aria-hidden="true"></span>
           Red-Team Benchmark
         </button>
       </nav>
 
-      <div class="status-cluster">
+      <div class="status-cluster" aria-live="polite">
         <div id="health-pill" class="status-pill status-loading">
-          <span class="pulse-dot"></span>
+          <span class="pulse-dot" aria-hidden="true"></span>
           <span id="health-text">Connecting...</span>
         </div>
         <div id="gemini-pill" class="status-pill status-muted">
@@ -50,7 +51,7 @@
     </header>
 
     <!-- Main Content -->
-    <main class="soc-main">
+    <main id="main-content" class="soc-main" tabindex="-1">
       <!-- TAB 1: LIVE FIREWALL PLAYGROUND -->
       <section id="tab-playground" class="tab-panel active" role="tabpanel">
         <!-- Control Bar -->
@@ -122,6 +123,7 @@
             </button>
           </div>
 
+          <label for="prompt-input" class="sr-only">Prompt payload to inspect or test</label>
           <textarea
             id="prompt-input"
             rows="4"
@@ -135,7 +137,7 @@
           <div class="card telemetry-card">
             <div class="card-header-row">
               <h2>Firewall Telemetry</h2>
-              <span id="verdict-badge" class="verdict-badge verdict-idle">READY</span>
+              <span id="verdict-badge" class="verdict-badge verdict-idle" aria-live="polite">READY</span>
             </div>
 
             <!-- Risk Gauge -->

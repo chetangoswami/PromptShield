@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import importlib.resources as importlib_resources
+import logging
 import os
 import threading
 import time
@@ -17,6 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from benchmark.runner import run_benchmark
+
+logger = logging.getLogger("promptshield.api")
 
 MAX_PROMPT_CHARS = 16_000
 MAX_SYSTEM_PROMPT_CHARS = 8_000
@@ -96,7 +99,7 @@ WEB_DIR = _resolve_web_dir()
 app = FastAPI(
     title="PromptShield",
     description="Real-time LLM Prompt Injection & Data-Leak Firewall",
-    version="1.0.0",
+    version="2.0.0",
 )
 
 app.add_middleware(
@@ -106,6 +109,33 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-API-Key"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next: Any) -> Any:
+    """Attach strict HTTP security headers to every response."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "geolocation=(), microphone=(), camera=(), payment=()",
+    )
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        (
+            "default-src 'self'; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; "
+            "script-src 'self'; "
+            "img-src 'self' data:; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none'; "
+            "base-uri 'self'"
+        ),
+    )
+    return response
 
 _engine: Any | None = None
 _rate_lock = threading.Lock()
@@ -234,6 +264,11 @@ def _scoped_session_id(request: Request, route_scope: str, raw_session_id: str |
 @app.post("/v1/guard/check")
 def guard_check(payload: GuardCheckRequest, request: Request) -> dict[str, Any]:
     """Inspect an input prompt through all PromptShield defense layers."""
+    _enforce_rate_limit(
+        request,
+        bucket_name="guard",
+        limit=_get_int_env("PROMPTSHIELD_GUARD_RATE_LIMIT", 120),
+    )
     engine = get_engine()
     scoped_sid = _scoped_session_id(request, "guard", payload.session_id)
     result = engine.inspect_input(
@@ -309,7 +344,8 @@ def protected_chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
     except HTTPException:
         raise
     except Exception as exc:  # pragma: no cover - defensive error surface
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("Unhandled error in /v1/chat")
+        raise HTTPException(status_code=500, detail="Internal server error.") from exc
 
 
 @app.post("/v1/benchmark")
