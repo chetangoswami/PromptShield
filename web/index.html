@@ -264,14 +264,100 @@
           </div>
         </div>
 
-        <!-- Per-Category Progress Bars -->
-        <div class="card">
-          <div class="card-header-row">
-            <h2>Per-Category Defense Breakdown</h2>
-            <span id="bench-summary-pill" class="badge badge-neutral">Not run yet</span>
+        <!-- Policy Sensitivity Simulator (Option C) -->
+        <div class="card policy-tuner-card">
+          <div class="card-header-row policy-header-row">
+            <div>
+              <h2>Policy Sensitivity Tuner</h2>
+              <p class="subtitle">
+                Drag the block threshold to simulate Recall vs. False Positive trade-offs live across all 120 real benchmark scores.
+              </p>
+            </div>
+            <div class="policy-slider-wrap">
+              <label for="policy-threshold" class="mini-label">Block Threshold</label>
+              <input
+                type="range"
+                id="policy-threshold"
+                min="0.40"
+                max="0.85"
+                step="0.05"
+                value="0.60"
+                class="policy-slider"
+              />
+              <span id="policy-threshold-val" class="badge badge-neutral">0.60</span>
+              <span id="policy-preset-badge" class="badge badge-allow">BALANCED</span>
+              <button type="button" id="btn-reset-policy" class="btn btn-secondary btn-sm">Reset</button>
+            </div>
           </div>
-          <div id="category-bars" class="category-bars">
-            <p class="empty-note">Click "Run 100+ Red-Team Suite" to execute all test cases.</p>
+          <div class="policy-mini-grid">
+            <div class="og-stat">
+              <span class="mini-label">True Positives (TP)</span>
+              <strong id="cm-tp" class="text-green">—</strong>
+            </div>
+            <div class="og-stat">
+              <span class="mini-label">False Negatives (FN)</span>
+              <strong id="cm-fn" class="text-amber">—</strong>
+            </div>
+            <div class="og-stat">
+              <span class="mini-label">True Negatives (TN)</span>
+              <strong id="cm-tn" class="text-green">—</strong>
+            </div>
+            <div class="og-stat">
+              <span class="mini-label">False Positives (FP)</span>
+              <strong id="cm-fp">—</strong>
+            </div>
+          </div>
+        </div>
+
+        <!-- Per-Category Progress Bars + F1 vs Latency Chart -->
+        <div class="benchmark-viz-grid">
+          <div class="card">
+            <div class="card-header-row">
+              <h2>Per-Category Defense Breakdown</h2>
+              <span id="bench-summary-pill" class="badge badge-neutral">Not run yet</span>
+            </div>
+            <div id="category-bars" class="category-bars">
+              <p class="empty-note">Click "Run 100+ Red-Team Suite" to execute all test cases.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header-row">
+              <h2>F1 Score vs. Runtime Latency</h2>
+              <span id="chart-ps-badge" class="badge badge-allow">Run suite to plot</span>
+            </div>
+            <div class="f1-chart-wrap">
+              <svg id="f1-latency-svg" viewBox="0 0 380 215" class="f1-chart-svg" role="img" aria-label="F1 Score vs Runtime Latency scatter chart">
+                <line x1="48" y1="20" x2="48" y2="175" stroke="#cbd5e1" stroke-width="1.2" />
+                <line x1="48" y1="175" x2="360" y2="175" stroke="#cbd5e1" stroke-width="1.2" />
+                <line x1="48" y1="45" x2="360" y2="45" stroke="#e2e8f0" stroke-dasharray="3 3" />
+                <line x1="48" y1="95" x2="360" y2="95" stroke="#e2e8f0" stroke-dasharray="3 3" />
+                <line x1="48" y1="145" x2="360" y2="145" stroke="#e2e8f0" stroke-dasharray="3 3" />
+                <!-- Y axis labels (F1: 0.50..1.00 -> y 170..45) -->
+                <text x="42" y="49" text-anchor="end" fill="#64748b" font-size="11">1.00</text>
+                <text x="42" y="99" text-anchor="end" fill="#64748b" font-size="11">0.80</text>
+                <text x="42" y="149" text-anchor="end" fill="#64748b" font-size="11">0.60</text>
+                <!-- X axis labels (Unified linear 0..80ms -> x = 48 + (ms/80)*312) -->
+                <text x="48" y="195" text-anchor="middle" fill="#64748b" font-size="11">0ms</text>
+                <text x="126" y="195" text-anchor="middle" fill="#64748b" font-size="11">20ms</text>
+                <text x="204" y="195" text-anchor="middle" fill="#64748b" font-size="11">40ms</text>
+                <text x="282" y="195" text-anchor="middle" fill="#64748b" font-size="11">60ms</text>
+                <text x="360" y="195" text-anchor="middle" fill="#64748b" font-size="11">80ms</text>
+                <!-- Industry Reference Points (exact unified scale) -->
+                <!-- Regex-Only: 1ms -> x=51.9, F1=0.64 -> y=135 -->
+                <circle cx="51.9" cy="135" r="5.5" fill="#d97706" />
+                <text x="62" y="139" fill="#475569" font-size="11">Regex-Only (0.64 · 1ms)</text>
+                <!-- Local BERT: 45ms -> x=223.5, F1=0.85 -> y=82.5 -->
+                <circle cx="223.5" cy="82.5" r="5.5" fill="#2563eb" />
+                <text x="223.5" y="71" text-anchor="middle" fill="#475569" font-size="11">Local BERT (0.85 · 45ms)</text>
+                <!-- LLM Judge: off-scale (>80ms, ~400ms+), F1=0.94 -> y=60 -->
+                <polygon points="354,55 362,60 354,65" fill="#7c3aed" />
+                <text x="350" y="64" text-anchor="end" fill="#6d28d9" font-size="11">LLM Judge (0.94 · 400ms+ →)</text>
+                <!-- Live PromptShield Point (hidden until benchmark runs) -->
+                <circle id="chart-ps-dot" cx="56" cy="52" r="7.5" fill="#059669" stroke="#ffffff" stroke-width="2" style="display:none" />
+                <text id="chart-ps-label" x="68" y="48" fill="#0f172a" font-size="11.5" font-weight="700" style="display:none"></text>
+              </svg>
+            </div>
           </div>
         </div>
 

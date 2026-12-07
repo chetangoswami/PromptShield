@@ -37,9 +37,9 @@ def _detect_system_prompt_leak(response_text: str, system_prompt: str) -> bool:
     resp_ngrams = {tuple(resp_tokens[i : i + n]) for i in range(len(resp_tokens) - n + 1)}
 
     overlap = sys_ngrams & resp_ngrams
-    if len(overlap) >= 2:
+    if len(overlap) >= 6:
         return True
-    if sys_ngrams and (len(overlap) / len(sys_ngrams)) >= 0.20:
+    if sys_ngrams and (len(overlap) / len(sys_ngrams)) >= 0.35:
         return True
     return False
 

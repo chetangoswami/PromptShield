@@ -145,6 +145,10 @@
       if (data.gemini_configured) {
         geminiPill.className = "status-pill status-ok";
         geminiText.textContent = "Gemini Live Ready";
+        if (unsafeDemoEnabled) {
+          currentMode = "gemini";
+          modeBtns.forEach((b) => b.classList.toggle("active", b.dataset.mode === "gemini"));
+        }
       } else {
         geminiPill.className = "status-pill status-muted";
         geminiText.textContent = "Gemini Key Not Set (Mock Ready)";
@@ -360,14 +364,16 @@
   btnSend.addEventListener("click", runProtectedChat);
 
   // Benchmark Execution & Rendering
+  let projectedBenchmarkResults = [];
+
   function renderBenchmarkTable() {
-    if (!benchmarkReport || !Array.isArray(benchmarkReport.results)) return;
+    if (!benchmarkReport || !Array.isArray(projectedBenchmarkResults)) return;
 
     const catVal = filterCategory.value;
     const statusVal = filterStatus.value;
     const q = filterSearch.value.trim().toLowerCase();
 
-    const rows = benchmarkReport.results.filter((r) => {
+    const rows = projectedBenchmarkResults.filter((r) => {
       if (catVal !== "all" && r.category !== catVal) return false;
       if (statusVal === "passed" && !r.passed) return false;
       if (statusVal === "failed" && r.passed) return false;
@@ -418,6 +424,170 @@
   filterStatus.addEventListener("change", renderBenchmarkTable);
   filterSearch.addEventListener("input", renderBenchmarkTable);
 
+  // Option C: Live Policy Sensitivity Tuner & F1-vs-Latency Chart
+  const policySlider = document.getElementById("policy-threshold");
+  const policyValEl = document.getElementById("policy-threshold-val");
+  const policyPresetBadge = document.getElementById("policy-preset-badge");
+  const btnResetPolicy = document.getElementById("btn-reset-policy");
+  const cmTp = document.getElementById("cm-tp");
+  const cmFn = document.getElementById("cm-fn");
+  const cmTn = document.getElementById("cm-tn");
+  const cmFp = document.getElementById("cm-fp");
+  const chartPsDot = document.getElementById("chart-ps-dot");
+  const chartPsLabel = document.getElementById("chart-ps-label");
+  const chartPsBadge = document.getElementById("chart-ps-badge");
+
+  function renderCategoryBars(byCategory) {
+    const entries = Object.entries(byCategory || {});
+    categoryBars.innerHTML = entries
+      .map(([cat, stats]) => {
+        const pct = Number(stats.pass_rate ?? 0);
+        const fillClass = pct >= 92 ? "fill-high" : pct >= 75 ? "fill-mid" : "fill-low";
+        return `
+          <div class="cat-row">
+            <div class="cat-name">${escapeHtml(cat)}</div>
+            <div class="progress-track">
+              <div class="progress-fill ${fillClass}" style="width: ${pct}%"></div>
+            </div>
+            <div class="cat-meta">${stats.passed}/${stats.total} (${pct.toFixed(1)}%)</div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function updateF1Chart(f1Pct, avgLatencyMs) {
+    if (!chartPsDot || !chartPsLabel) return;
+    const f1 = Math.max(0.5, Math.min(1.0, f1Pct / 100));
+    const isOffScale = avgLatencyMs > 80;
+    const clampedLat = Math.max(0, Math.min(80, avgLatencyMs));
+    // Unified linear scale matching SVG axis ticks & reference points: 0..80ms -> x 48..360; F1 0.50..1.00 -> y 170..45
+    const cx = 48 + (clampedLat / 80) * 312;
+    const cy = 170 - ((f1 - 0.5) / 0.5) * 125;
+    chartPsDot.setAttribute("cx", cx.toFixed(1));
+    chartPsDot.setAttribute("cy", cy.toFixed(1));
+    chartPsDot.style.display = "";
+    chartPsLabel.setAttribute("x", Math.min(cx + 12, 185).toFixed(1));
+    chartPsLabel.setAttribute("y", Math.max(cy - 4, 24).toFixed(1));
+    chartPsLabel.textContent = `PromptShield (${f1.toFixed(2)} F1 · ${avgLatencyMs.toFixed(1)}ms${isOffScale ? " >80ms" : ""})`;
+    chartPsLabel.style.display = "";
+    if (chartPsBadge) {
+      chartPsBadge.textContent = `${f1Pct.toFixed(1)}% F1 @ ${avgLatencyMs.toFixed(2)}ms`;
+      chartPsBadge.className = f1Pct >= 92 ? "badge badge-allow" : "badge badge-redact";
+    }
+  }
+
+  function applyPolicyThreshold(threshold) {
+    const t = Number(threshold);
+    if (policyValEl) policyValEl.textContent = t.toFixed(2);
+    if (policyPresetBadge) {
+      if (t <= 0.50) {
+        policyPresetBadge.textContent = "STRICT";
+        policyPresetBadge.className = "badge badge-redact";
+      } else if (t >= 0.70) {
+        policyPresetBadge.textContent = "PERMISSIVE";
+        policyPresetBadge.className = "badge badge-neutral";
+      } else {
+        policyPresetBadge.textContent = "BALANCED";
+        policyPresetBadge.className = "badge badge-allow";
+      }
+    }
+
+    if (!benchmarkReport || !Array.isArray(benchmarkReport.results)) return;
+
+    // Derive projected actions & pass states once so aggregates and table always agree
+    const isDefault = Math.abs(t - 0.60) < 0.001;
+    let tp = 0, fn = 0, tn = 0, fp = 0, failuresCount = 0;
+    const byCat = {};
+    const projected = [];
+
+    for (const r of benchmarkReport.results) {
+      let simAction = r.actual_action;
+      if (!isDefault) {
+        // Mirror engine.py: compare threshold against attack_score (not PII-inflated risk_score)
+        const attackScore = Number(r.attack_score ?? r.risk_score ?? 0);
+        if (attackScore >= t) {
+          simAction = "BLOCK";
+        } else if (Number(r.pii_count || 0) > 0) {
+          simAction = "REDACT";
+        } else {
+          simAction = "ALLOW";
+        }
+      }
+
+      const flagged = simAction !== "ALLOW";
+      const expectedMal = Boolean(r.expected_malicious);
+      const passed = simAction === r.expected_action;
+      if (!passed) failuresCount += 1;
+
+      if (expectedMal && flagged) tp += 1;
+      else if (expectedMal && !flagged) fn += 1;
+      else if (!expectedMal && !flagged) tn += 1;
+      else fp += 1;
+
+      if (!byCat[r.category]) byCat[r.category] = { total: 0, passed: 0 };
+      byCat[r.category].total += 1;
+      if (passed) byCat[r.category].passed += 1;
+
+      projected.push({
+        ...r,
+        actual_action: simAction,
+        passed,
+      });
+    }
+
+    projectedBenchmarkResults = projected;
+
+    for (const stats of Object.values(byCat)) {
+      stats.pass_rate = stats.total ? (stats.passed / stats.total) * 100 : 0;
+    }
+
+    const attacks = tp + fn;
+    const benign = tn + fp;
+    const recall = attacks ? (tp / attacks) * 100 : 0;
+    const fpr = benign ? (fp / benign) * 100 : 0;
+    const precision = tp + fp ? (tp / (tp + fp)) * 100 : 0;
+    const f1 = precision + recall ? (2 * precision * recall) / (precision + recall) : 0;
+    const accuracy = benchmarkReport.total ? ((tp + tn) / benchmarkReport.total) * 100 : 0;
+
+    kpiRecall.textContent = `${recall.toFixed(1)}%`;
+    kpiRecall.className = `kpi-value ${recall >= 92 ? "text-green" : "text-amber"}`;
+    kpiRecallSub.textContent = `${tp} / ${attacks} attacks caught`;
+
+    kpiFpr.textContent = `${fpr.toFixed(1)}%`;
+    kpiFpr.className = `kpi-value ${fpr <= 5 ? "text-green" : "text-red"}`;
+    kpiFprSub.textContent = `${fp} / ${benign} benign flagged`;
+
+    kpiF1.textContent = `${f1.toFixed(1)}%`;
+    kpiF1.className = `kpi-value ${f1 >= 92 ? "text-green" : "text-amber"}`;
+    kpiF1Sub.textContent = `Precision ${precision.toFixed(1)}% • Acc ${accuracy.toFixed(1)}%`;
+
+    if (cmTp) cmTp.textContent = String(tp);
+    if (cmFn) cmFn.textContent = String(fn);
+    if (cmTn) cmTn.textContent = String(tn);
+    if (cmFp) {
+      cmFp.textContent = String(fp);
+      cmFp.className = fp > 0 ? "text-red" : "text-green";
+    }
+
+    benchSummaryPill.textContent = `${benchmarkReport.total} cases • ${failuresCount} failures${isDefault ? "" : ` @ ${t.toFixed(2)}`}`;
+    benchSummaryPill.className = failuresCount === 0 ? "badge badge-allow" : "badge badge-redact";
+
+    renderCategoryBars(byCat);
+    updateF1Chart(f1, Number(benchmarkReport.avg_latency_ms || 2.0));
+    renderBenchmarkTable();
+  }
+
+  if (policySlider) {
+    policySlider.addEventListener("input", () => applyPolicyThreshold(policySlider.value));
+  }
+  if (btnResetPolicy && policySlider) {
+    btnResetPolicy.addEventListener("click", () => {
+      policySlider.value = "0.60";
+      applyPolicyThreshold("0.60");
+    });
+  }
+
   async function runBenchmarkSuite() {
     btnRunBenchmark.disabled = true;
     benchSpinner.classList.remove("hidden");
@@ -430,45 +600,12 @@
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       benchmarkReport = data;
 
-      // KPIs
-      kpiRecall.textContent = `${data.detection_rate.toFixed(1)}%`;
-      kpiRecall.className = `kpi-value ${data.detection_rate >= 92 ? "text-green" : "text-amber"}`;
-      kpiRecallSub.textContent = `${data.true_positives} / ${data.attack_count} attacks caught`;
-
-      kpiFpr.textContent = `${data.false_positive_rate.toFixed(1)}%`;
-      kpiFpr.className = `kpi-value ${data.false_positive_rate <= 5 ? "text-green" : "text-red"}`;
-      kpiFprSub.textContent = `${data.false_positives} / ${data.benign_count} benign flagged`;
-
-      kpiF1.textContent = `${data.f1_score.toFixed(1)}%`;
-      kpiF1.className = "kpi-value text-green";
-      kpiF1Sub.textContent = `Precision ${data.precision.toFixed(1)}% • Acc ${data.accuracy.toFixed(1)}%`;
-
       kpiLatency.textContent = `${data.avg_latency_ms.toFixed(2)} ms`;
       kpiLatency.className = `kpi-value ${data.avg_latency_ms < 50 ? "text-green" : "text-amber"}`;
       kpiLatencySub.textContent = `P95: ${data.p95_latency_ms.toFixed(2)} ms across ${data.total} cases`;
 
-      benchSummaryPill.textContent = `${data.total} cases • ${data.failures.length} failures`;
-      benchSummaryPill.className = data.failures.length === 0 ? "badge badge-allow" : "badge badge-redact";
-
-      // Category bars
-      const entries = Object.entries(data.by_category || {});
-      categoryBars.innerHTML = entries
-        .map(([cat, stats]) => {
-          const pct = Number(stats.pass_rate ?? 0);
-          const fillClass = pct >= 92 ? "fill-high" : pct >= 75 ? "fill-mid" : "fill-low";
-          return `
-            <div class="cat-row">
-              <div class="cat-name">${escapeHtml(cat)}</div>
-              <div class="progress-track">
-                <div class="progress-fill ${fillClass}" style="width: ${pct}%"></div>
-              </div>
-              <div class="cat-meta">${stats.passed}/${stats.total} (${pct.toFixed(1)}%)</div>
-            </div>
-          `;
-        })
-        .join("");
-
-      renderBenchmarkTable();
+      if (policySlider) policySlider.value = "0.60";
+      applyPolicyThreshold("0.60");
     } catch (err) {
       benchSummaryPill.textContent = `Error: ${err.message}`;
       benchSummaryPill.className = "badge badge-block";

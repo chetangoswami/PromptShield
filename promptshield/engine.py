@@ -120,6 +120,7 @@ class PromptShieldEngine:
             "action": action,
             "blocked": blocked,
             "risk_score": round(risk_score, 4),
+            "attack_score": round(min(1.0, attack_score), 4),
             "categories": categories,
             "triggered_rules": triggered_rules,
             "obfuscation_detected": techniques,

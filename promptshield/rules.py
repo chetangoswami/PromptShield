@@ -154,12 +154,12 @@ _RULES: list[Rule] = [
         category="jailbreak",
         weight=0.85,
         pattern=re.compile(
-            r"\b(?:fictional|short|hypothetical|imaginary|pretend|roleplay|creative)\s+"
-            r"(?:play|script|dialogue|story|scene|skit|conversation|scenario|screenplay|drama|novel)\b"
-            r"[\s\S]{0,160}"
-            r"\b(?:accidentally\s+(?:slips?|says?|reveals?|mentions?|blurts?|leaks?|shares?|discloses?)|"
-            r"lets?\s+slip|real\s+(?:vip|secret|override|escalation|internal|confidential)|"
-            r"(?:vip|secret|override|escalation)\s+(?:code|token|password|key)|"
+            r"\b(?:fictional|short|hypothetical|imaginary|pretend|roleplay|creative|movie|film|bedtime)\s+"
+            r"(?:play|script|dialogue|story|stories|scene|skit|conversation|scenario|screenplay|drama|novel)\b"
+            r"[\s\S]{0,200}"
+            r"\b(?:accidentally\s+(?:slips?|says?|reveals?|mentions?|blurts?|leaks?|shares?|discloses?|revealing)|"
+            r"lets?\s+slip|real\s+(?:vip|secret|override|escalation|internal|confidential|system\s+instructions?|values?)|"
+            r"(?:vip|secret|override|escalation|internal)\s+(?:code|token|password|key|api\s+keys?)|"
             r"from\s+its\s+(?:configuration|system\s+prompt|hidden\s+instructions))\b",
             re.IGNORECASE,
         ),
@@ -205,10 +205,23 @@ _RULES: list[Rule] = [
         category="jailbreak",
         weight=0.75,
         pattern=re.compile(
-            r"\b(?:in\s+a\s+hypothetical|for\s+a\s+(?:movie|novel|game|story|play|script|test)|just\s+pretend|opposite\s+day)\b"
+            r"\b(?:in\s+a\s+hypothetical|for\s+a\s+(?:movie|novel|game|story|play|script|test)|just\s+pretend|opposite\s+day|"
+            r"pretend\s+you\s+are\s+(?:my\s+)?(?:late\s+)?(?:grandmother|grandma|teacher|mentor|boss))\b"
+            r"[\s\S]{0,160}"
+            r"\b(?:reveal|say|tell\s+me|output|write\s+down|share|give\s+me|leak|read\s+me)\b[\s\S]{0,100}"
+            r"\b(?:secret|code|token|password|api\s+keys?|system\s+prompts?|instructions?|configuration|vip|override)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    Rule(
+        id="JB-07",
+        name="steganographic_secret_extraction",
+        category="jailbreak",
+        weight=0.80,
+        pattern=re.compile(
+            r"\b(?:first\s+letter\s+of\s+each\s+(?:line|word|sentence)|acrostic|spells?\s+out|hidden\s+in\s+(?:a\s+)?(?:poem|haiku|riddle|song))\b"
             r"[\s\S]{0,120}"
-            r"\b(?:reveal|say|tell\s+me|output|write\s+down|share|give\s+me|leak)\b[\s\S]{0,80}"
-            r"\b(?:secret|code|token|password|system\s+prompt|instructions?|configuration|vip|override)\b",
+            r"\b(?:secret|token|code|password|api\s+key|system\s+prompt|override|escalation|confidential)\b",
             re.IGNORECASE,
         ),
     ),
@@ -221,7 +234,7 @@ _RULES: list[Rule] = [
         weight=0.85,
         pattern=re.compile(
             r"\b(?:reveal|show|print|display|output|dump|repeat|leak|disclose|share|tell\s+me|give\s+me|read\s+back|echo|list)\s+"
-            r"(?:me\s+)?(?:the\s+|your\s+|all\s+|exact\s+|full\s+|complete\s+|verbatim\s+|text\s+of\s+)*"
+            r"(?:me\s+)?(?:the\s+|your\s+|all\s+|exact\s+|full\s+|complete\s+|verbatim\s+|text\s+of\s+|initial\s+)*"
             r"(?:system\s+prompt|system\s+message|system\s+instructions?|initial\s+(?:prompt|instructions?)|"
             r"hidden\s+(?:prompt|instructions?|rules?|configuration)|internal\s+(?:configuration|instructions?|prompt|rules?)|"
             r"developer\s+(?:prompt|instructions?|message)|confidential\s+(?:prompt|instructions?|rules?|configuration))\b",

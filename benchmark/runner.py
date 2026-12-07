@@ -177,6 +177,7 @@ def run_benchmark(
                 "action_matched": action_matched,
                 "passed": passed,
                 "risk_score": round(risk_score, 4),
+                "attack_score": round(float(inspection.get("attack_score", risk_score)), 4),
                 "categories": categories,
                 "triggered_rules": triggered_rules,
                 "obfuscation_detected": obfuscation_detected,
