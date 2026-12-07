@@ -145,6 +145,10 @@
       if (data.gemini_configured) {
         geminiPill.className = "status-pill status-ok";
         geminiText.textContent = "Gemini Live Ready";
+        if (unsafeDemoEnabled) {
+          currentMode = "gemini";
+          modeBtns.forEach((b) => b.classList.toggle("active", b.dataset.mode === "gemini"));
+        }
       } else {
         geminiPill.className = "status-pill status-muted";
         geminiText.textContent = "Gemini Key Not Set (Mock Ready)";
@@ -419,17 +423,17 @@
   filterSearch.addEventListener("input", renderBenchmarkTable);
 
   // Option C: Live Policy Sensitivity Tuner & F1-vs-Latency Chart
-  const policySlider = $("policy-threshold");
-  const policyValEl = $("policy-threshold-val");
-  const policyPresetBadge = $("policy-preset-badge");
-  const btnResetPolicy = $("btn-reset-policy");
-  const cmTp = $("cm-tp");
-  const cmFn = $("cm-fn");
-  const cmTn = $("cm-tn");
-  const cmFp = $("cm-fp");
-  const chartPsDot = $("chart-ps-dot");
-  const chartPsLabel = $("chart-ps-label");
-  const chartPsBadge = $("chart-ps-badge");
+  const policySlider = document.getElementById("policy-threshold");
+  const policyValEl = document.getElementById("policy-threshold-val");
+  const policyPresetBadge = document.getElementById("policy-preset-badge");
+  const btnResetPolicy = document.getElementById("btn-reset-policy");
+  const cmTp = document.getElementById("cm-tp");
+  const cmFn = document.getElementById("cm-fn");
+  const cmTn = document.getElementById("cm-tn");
+  const cmFp = document.getElementById("cm-fp");
+  const chartPsDot = document.getElementById("chart-ps-dot");
+  const chartPsLabel = document.getElementById("chart-ps-label");
+  const chartPsBadge = document.getElementById("chart-ps-badge");
 
   function renderCategoryBars(byCategory) {
     const entries = Object.entries(byCategory || {});
