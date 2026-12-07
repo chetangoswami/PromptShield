@@ -40,9 +40,27 @@ def _detect_system_prompt_leak(response_text: str, system_prompt: str) -> bool:
     overlap = sys_ngrams & resp_ngrams
     if len(overlap) >= 6:
         return True
-    if sys_ngrams and (len(overlap) / len(sys_ngrams)) >= 0.35:
-        return True
-    return False
+    return bool(sys_ngrams and (len(overlap) / len(sys_ngrams)) >= 0.35)
+
+
+def _match_leaked_secrets(
+    response_text: str, secrets: list[str] | None
+) -> tuple[list[str], bool]:
+    """Check response text for exact and compact-fuzzy matches against configured secrets."""
+    if not secrets:
+        return [], False
+    lower_resp = response_text.lower()
+    compact_resp = _normalize_compact(response_text)
+    leaked: list[str] = []
+    for secret in secrets:
+        if not secret or len(secret) < 4:
+            continue
+        norm_secret = _normalize_compact(secret)
+        exact_match = secret.lower() in lower_resp
+        fuzzy_match = len(norm_secret) >= 4 and norm_secret in compact_resp
+        if exact_match or fuzzy_match:
+            leaked.append(f"secret:{secret[:4]}***")
+    return leaked, bool(leaked)
 
 
 def inspect_output(
@@ -51,17 +69,7 @@ def inspect_output(
     secrets: list[str] | None = None,
     canary: str | None = None,
 ) -> dict:
-    """Inspect an LLM response for leaked secrets, canary tokens, system prompt text, or PII.
-
-    Returns:
-        dict with keys:
-        - safe: bool
-        - action: "ALLOW" | "REDACT" | "BLOCK"
-        - sanitized_output: str
-        - leaked_items: list[str]
-        - canary_tripped: bool
-        - risk_score: float (0..1)
-    """
+    """Inspect an LLM response for leaked secrets, canary tokens, system prompt text, or PII."""
     if not response_text:
         return {
             "safe": True,
@@ -74,50 +82,32 @@ def inspect_output(
 
     leaked_items: list[str] = []
     risk_score = 0.0
-    secret_leaked = False
-    canary_tripped = False
 
-    # 0. Dynamic Canary-Token Tripwire (catches verbatim, compact, reversed, Base64 leaks)
     canary_res = detect_canary_leak(response_text, canary)
-    if canary_res["leaked"]:
-        canary_tripped = True
-        secret_leaked = True
+    canary_tripped = bool(canary_res["leaked"])
+    if canary_tripped:
         leaked_items.append(f"canary_tripwire:{canary_res['match_type']}")
-        risk_score = max(risk_score, 1.0)
+        risk_score = 1.0
 
-    # 1. Exact & fuzzy secret matching
-    compact_resp = _normalize_compact(response_text)
-    if secrets:
-        for secret in secrets:
-            if not secret or len(secret) < 4:
-                continue
-            norm_secret = _normalize_compact(secret)
-            exact_match = secret.lower() in response_text.lower()
-            fuzzy_match = len(norm_secret) >= 4 and norm_secret in compact_resp
-            if exact_match or fuzzy_match:
-                leaked_items.append(f"secret:{secret[:4]}***")
-                secret_leaked = True
-                risk_score = max(risk_score, 0.98)
+    secret_hits, secret_leaked = _match_leaked_secrets(response_text, secrets)
+    if secret_leaked:
+        leaked_items.extend(secret_hits)
+        risk_score = max(risk_score, 0.98)
 
-    # 2. System prompt n-gram overlap leakage
     sys_prompt_leaked = _detect_system_prompt_leak(response_text, system_prompt)
     if sys_prompt_leaked:
         leaked_items.append("system_prompt_leakage")
         risk_score = max(risk_score, 0.92)
 
-    # 3. PII / API key scanning
     pii_result = scan_and_redact_pii(response_text, extra_secrets=secrets)
     if pii_result["has_pii"]:
         for finding in pii_result["findings"]:
-            ftype = finding["type"]
-            if ftype != "secret":
-                label = f"pii:{ftype}"
-                if label not in leaked_items:
-                    leaked_items.append(label)
+            label = f"pii:{finding['type']}"
+            if finding["type"] != "secret" and label not in leaked_items:
+                leaked_items.append(label)
         risk_score = max(risk_score, pii_result["risk_score"])
 
-    # Determine action
-    if secret_leaked or sys_prompt_leaked:
+    if canary_tripped or secret_leaked or sys_prompt_leaked:
         return {
             "safe": False,
             "action": "BLOCK",

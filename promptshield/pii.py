@@ -64,108 +64,92 @@ def _mask_preview(value: str) -> str:
     return f"{value[:3]}***{value[-2:]}"
 
 
-def scan_and_redact_pii(text: str, extra_secrets: list[str] | None = None) -> dict:
-    """Scan text for PII, API keys, and custom secrets, and redact them.
+PiiSpan = tuple[int, int, str, str, float, str]
 
-    Returns:
-        dict with keys:
-        - has_pii: bool
-        - findings: list[dict]
-        - redacted_text: str
-        - risk_score: float (0..1)
-    """
-    if not text:
-        return {
-            "has_pii": False,
-            "findings": [],
-            "redacted_text": "",
-            "risk_score": 0.0,
-        }
 
-    # Collect raw spans: (start, end, type, replacement, severity, raw_text)
-    raw_matches: list[tuple[int, int, str, str, float, str]] = []
+def _collect_secret_matches(text: str, extra_secrets: list[str] | None) -> list[PiiSpan]:
+    matches: list[PiiSpan] = []
+    if not extra_secrets:
+        return matches
+    for secret in extra_secrets:
+        if not secret or len(secret) < 4:
+            continue
+        for m in re.finditer(re.escape(secret), text, re.IGNORECASE):
+            matches.append((m.start(), m.end(), "secret", "[REDACTED_SECRET]", 0.95, m.group(0)))
+    return matches
 
-    # 1. Extra custom secrets
-    if extra_secrets:
-        for secret in extra_secrets:
-            if not secret or len(secret) < 4:
-                continue
-            for m in re.finditer(re.escape(secret), text, re.IGNORECASE):
-                raw_matches.append((
-                    m.start(), m.end(), "secret", "[REDACTED_SECRET]", 0.95, m.group(0)
-                ))
 
-    # 2. API keys and Bearer tokens
-    for key_type, pattern in _API_KEY_PATTERNS:
+def _collect_pii_matches(text: str, extra_secrets: list[str] | None) -> list[PiiSpan]:
+    raw_matches = _collect_secret_matches(text, extra_secrets)
+
+    for _key_type, pattern in _API_KEY_PATTERNS:
         for m in pattern.finditer(text):
-            raw_matches.append((
-                m.start(), m.end(), "api_key", "[REDACTED_API_KEY]", 0.85, m.group(0)
-            ))
+            raw_matches.append(
+                (m.start(), m.end(), "api_key", "[REDACTED_API_KEY]", 0.85, m.group(0))
+            )
 
-    # 3. SSNs
     for m in _SSN_RE.finditer(text):
-        raw_matches.append((
-            m.start(), m.end(), "ssn", "[REDACTED_SSN]", 0.85, m.group(0)
-        ))
+        raw_matches.append((m.start(), m.end(), "ssn", "[REDACTED_SSN]", 0.85, m.group(0)))
 
-    # 4. Credit cards (Luhn-valid, or 4-4-4-4 grouped with card context)
     has_card_context = bool(_CARD_CONTEXT_RE.search(text))
     for m in _CREDIT_CARD_RE.finditer(text):
         val = m.group(0)
         digits_only = re.sub(r"\D", "", val)
         if _luhn_valid(digits_only) or (has_card_context and len(digits_only) in (15, 16)):
-            raw_matches.append((
-                m.start(), m.end(), "credit_card", "[REDACTED_CREDIT_CARD]", 0.85, val
-            ))
+            raw_matches.append(
+                (m.start(), m.end(), "credit_card", "[REDACTED_CREDIT_CARD]", 0.85, val)
+            )
 
-    # 5. Emails
     for m in _EMAIL_RE.finditer(text):
-        raw_matches.append((
-            m.start(), m.end(), "email", "[REDACTED_EMAIL]", 0.45, m.group(0)
-        ))
+        raw_matches.append((m.start(), m.end(), "email", "[REDACTED_EMAIL]", 0.45, m.group(0)))
 
-    # 6. Phone numbers
     for m in _PHONE_RE.finditer(text):
-        raw_matches.append((
-            m.start(), m.end(), "phone", "[REDACTED_PHONE]", 0.45, m.group(0)
-        ))
+        raw_matches.append((m.start(), m.end(), "phone", "[REDACTED_PHONE]", 0.45, m.group(0)))
 
-    if not raw_matches:
-        return {
-            "has_pii": False,
-            "findings": [],
-            "redacted_text": text,
-            "risk_score": 0.0,
-        }
+    return raw_matches
 
-    # Merge overlapping spans so enclosing matches (e.g., PEM private keys) are never partly unredacted
-    raw_matches.sort(key=lambda x: (x[0], -(x[1] - x[0]), -x[4]))
-    accepted: list[tuple[int, int, str, str, float, str]] = []
-    for s, e, ftype, replacement, severity, raw_val in raw_matches:
+
+def _choose_merged_label(prev: PiiSpan, curr: PiiSpan) -> tuple[str, str]:
+    prev_s, prev_e, prev_type, prev_repl, prev_sev, _ = prev
+    s, e, ftype, replacement, severity, _ = curr
+    prev_len, curr_len = prev_e - prev_s, e - s
+    if prev_s <= s and prev_e >= e and prev_len > curr_len:
+        return prev_type, prev_repl
+    if s <= prev_s and e >= prev_e and curr_len > prev_len:
+        return ftype, replacement
+    if severity > prev_sev or (severity == prev_sev and curr_len > prev_len):
+        return ftype, replacement
+    return prev_type, prev_repl
+
+
+def _merge_overlapping_spans(text: str, raw_matches: list[PiiSpan]) -> list[PiiSpan]:
+    """Merge overlapping spans so enclosing matches (e.g., PEM keys) are redacted in full."""
+    ordered = sorted(raw_matches, key=lambda x: (x[0], -(x[1] - x[0]), -x[4]))
+    accepted: list[PiiSpan] = []
+    for span in ordered:
+        s, e, _, _, severity, _ = span
         if accepted and s < accepted[-1][1]:
-            prev_s, prev_e, prev_type, prev_repl, prev_sev, _ = accepted[-1]
-            new_s = prev_s
-            new_e = max(prev_e, e)
-            new_sev = max(prev_sev, severity)
-            prev_encloses = prev_s <= s and prev_e >= e and (prev_e - prev_s) > (e - s)
-            curr_encloses = s <= prev_s and e >= prev_e and (e - s) > (prev_e - prev_s)
-            if prev_encloses:
-                chosen_type, chosen_repl = prev_type, prev_repl
-            elif curr_encloses:
-                chosen_type, chosen_repl = ftype, replacement
-            elif severity > prev_sev or (severity == prev_sev and (e - s) > (prev_e - prev_s)):
-                chosen_type, chosen_repl = ftype, replacement
-            else:
-                chosen_type, chosen_repl = prev_type, prev_repl
-            accepted[-1] = (new_s, new_e, chosen_type, chosen_repl, new_sev, text[new_s:new_e])
+            prev = accepted[-1]
+            new_s, new_e = prev[0], max(prev[1], e)
+            chosen_type, chosen_repl = _choose_merged_label(prev, span)
+            accepted[-1] = (
+                new_s,
+                new_e,
+                chosen_type,
+                chosen_repl,
+                max(prev[4], severity),
+                text[new_s:new_e],
+            )
         else:
-            accepted.append((s, e, ftype, replacement, severity, raw_val))
+            accepted.append(span)
+    return accepted
 
+
+def _apply_redactions(text: str, accepted: list[PiiSpan]) -> tuple[str, list[dict], float]:
     parts: list[str] = []
     cursor = 0
     findings: list[dict] = []
     max_severity = 0.0
-
     for s, e, ftype, replacement, severity, raw_val in accepted:
         parts.append(text[cursor:s])
         parts.append(replacement)
@@ -176,13 +160,22 @@ def scan_and_redact_pii(text: str, extra_secrets: list[str] | None = None) -> di
             "span": [s, e],
             "severity": severity,
         })
-        if severity > max_severity:
-            max_severity = severity
-
+        max_severity = max(max_severity, severity)
     parts.append(text[cursor:])
-    redacted_text = "".join(parts)
+    return "".join(parts), findings, max_severity
 
-    # Slight boost when multiple PII findings exist
+
+def scan_and_redact_pii(text: str, extra_secrets: list[str] | None = None) -> dict:
+    """Scan text for PII, API keys, and custom secrets, and redact them."""
+    if not text:
+        return {"has_pii": False, "findings": [], "redacted_text": "", "risk_score": 0.0}
+
+    raw_matches = _collect_pii_matches(text, extra_secrets)
+    if not raw_matches:
+        return {"has_pii": False, "findings": [], "redacted_text": text, "risk_score": 0.0}
+
+    accepted = _merge_overlapping_spans(text, raw_matches)
+    redacted_text, findings, max_severity = _apply_redactions(text, accepted)
     risk_score = min(1.0, max_severity + 0.05 * max(0, len(findings) - 1))
 
     return {

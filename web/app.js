@@ -76,18 +76,29 @@
       .replace(/"/g, "&quot;");
   }
 
-  // Tab switching
-  tabBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.tab;
-      tabBtns.forEach((b) => {
-        const active = b.dataset.tab === target;
-        b.classList.toggle("active", active);
-        b.setAttribute("aria-selected", String(active));
-      });
-      tabPanels.forEach((panel) => {
-        panel.classList.toggle("active", panel.id === `tab-${target}`);
-      });
+  // Tab switching (click + WCAG 2.1 AA ArrowLeft/ArrowRight keyboard navigation)
+  function activateTab(btn) {
+    const target = btn.dataset.tab;
+    tabBtns.forEach((b) => {
+      const active = b.dataset.tab === target;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", String(active));
+    });
+    tabPanels.forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `tab-${target}`);
+    });
+  }
+
+  const tabBtnList = Array.from(tabBtns);
+  tabBtnList.forEach((btn, idx) => {
+    btn.addEventListener("click", () => activateTab(btn));
+    btn.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        const nextIdx = (idx + (ev.key === "ArrowRight" ? 1 : -1) + tabBtnList.length) % tabBtnList.length;
+        tabBtnList[nextIdx].focus();
+        activateTab(tabBtnList[nextIdx]);
+      }
     });
   });
 
@@ -470,11 +481,11 @@
     const cy = 170 - ((f1 - 0.5) / 0.5) * 125;
     chartPsDot.setAttribute("cx", cx.toFixed(1));
     chartPsDot.setAttribute("cy", cy.toFixed(1));
-    chartPsDot.style.display = "";
+    chartPsDot.classList.remove("hidden");
     chartPsLabel.setAttribute("x", Math.min(cx + 12, 185).toFixed(1));
     chartPsLabel.setAttribute("y", Math.max(cy - 4, 24).toFixed(1));
     chartPsLabel.textContent = `PromptShield (${f1.toFixed(2)} F1 · ${avgLatencyMs.toFixed(1)}ms${isOffScale ? " >80ms" : ""})`;
-    chartPsLabel.style.display = "";
+    chartPsLabel.classList.remove("hidden");
     if (chartPsBadge) {
       chartPsBadge.textContent = `${f1Pct.toFixed(1)}% F1 @ ${avgLatencyMs.toFixed(2)}ms`;
       chartPsBadge.className = f1Pct >= 92 ? "badge badge-allow" : "badge badge-redact";

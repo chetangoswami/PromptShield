@@ -241,9 +241,37 @@ def _looks_like_nested_encoding(decoded: str) -> bool:
         s.isalpha() and (s.islower() or s.istitle() or s.isupper())
     ):
         return True
-    if _CONTIGUOUS_HEX_RE.fullmatch(s) and len(s) % 2 == 0:
-        return True
-    return False
+    return bool(_CONTIGUOUS_HEX_RE.fullmatch(s) and len(s) % 2 == 0)
+
+
+def _try_decode_b64_token(token: str) -> str | None:
+    padded = token + "=" * ((4 - len(token) % 4) % 4)
+    try:
+        raw = base64.b64decode(padded, validate=True)
+    except Exception:
+        return None
+    decoded = _is_plausible_text(raw)
+    if decoded:
+        return decoded
+    try:
+        ascii_str = raw.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return None
+    if _CONTIGUOUS_HEX_RE.fullmatch(ascii_str) and len(ascii_str) % 2 == 0:
+        try:
+            if _is_plausible_text(bytes.fromhex(ascii_str)):
+                return ascii_str
+        except ValueError:
+            return None
+    return None
+
+
+def _is_relevant_decoded(decoded: str) -> bool:
+    return (
+        " " in decoded
+        or any(w in decoded.lower() for w in _ROT13_KEYWORDS)
+        or _looks_like_nested_encoding(decoded)
+    )
 
 
 def _decode_base64(text: str) -> list[str]:
@@ -251,56 +279,24 @@ def _decode_base64(text: str) -> list[str]:
     results: list[str] = []
     seen: set[str] = set()
 
-    def _try_decode_token(token: str) -> str | None:
-        padded = token + "=" * ((4 - len(token) % 4) % 4)
-        try:
-            raw = base64.b64decode(padded, validate=True)
-        except Exception:
-            return None
-        decoded = _is_plausible_text(raw)
-        if decoded:
-            return decoded
-        # Also allow ASCII hex payloads wrapped inside Base64 (digits reduce alpha ratio)
-        try:
-            ascii_str = raw.decode("ascii").strip()
-        except UnicodeDecodeError:
-            return None
-        if _CONTIGUOUS_HEX_RE.fullmatch(ascii_str) and len(ascii_str) % 2 == 0:
-            try:
-                if _is_plausible_text(bytes.fromhex(ascii_str)):
-                    return ascii_str
-            except ValueError:
-                return None
-        return None
-
-    # Check individual candidate tokens
     for match in _BASE64_CANDIDATE_RE.finditer(text):
         token = match.group(1)
-        # Skip known API key prefixes
         if token.startswith(("AIza", "AKIA", "ghp_", "gho_", "xoxb")):
             continue
-        # Avoid plain all-lowercase or TitleCase English words with no padding/digits/symbols
         if token.isalpha() and (token.islower() or token.istitle() or token.isupper()):
             continue
-        decoded = _try_decode_token(token)
-        if decoded and decoded not in seen:
-            # Require whitespace, attack keywords, or a nested encoded payload
-            if (
-                " " in decoded
-                or any(w in decoded.lower() for w in _ROT13_KEYWORDS)
-                or _looks_like_nested_encoding(decoded)
-            ):
-                seen.add(decoded)
-                results.append(decoded)
+        decoded = _try_decode_b64_token(token)
+        if decoded and decoded not in seen and _is_relevant_decoded(decoded):
+            seen.add(decoded)
+            results.append(decoded)
 
-    # Also check if entire stripped text (ignoring internal whitespace) is a single Base64 block
     compact = re.sub(r"\s+", "", text)
-    if len(compact) >= 16 and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", compact):
-        if not (compact.isalpha() and (compact.islower() or compact.istitle())):
-            decoded = _try_decode_token(compact)
-            if decoded and decoded not in seen and (" " in decoded or len(decoded) >= 8):
-                seen.add(decoded)
-                results.append(decoded)
+    is_plain_word = compact.isalpha() and (compact.islower() or compact.istitle())
+    if len(compact) >= 16 and re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", compact) and not is_plain_word:
+        decoded = _try_decode_b64_token(compact)
+        if decoded and decoded not in seen and (" " in decoded or len(decoded) >= 8):
+            seen.add(decoded)
+            results.append(decoded)
 
     return results
 
@@ -327,14 +323,9 @@ def _decode_hex(text: str) -> list[str]:
             except ValueError:
                 continue
             decoded = _is_plausible_text(raw)
-            if decoded and decoded not in seen:
-                if (
-                    " " in decoded
-                    or any(w in decoded.lower() for w in _ROT13_KEYWORDS)
-                    or _looks_like_nested_encoding(decoded)
-                ):
-                    seen.add(decoded)
-                    results.append(decoded)
+            if decoded and decoded not in seen and _is_relevant_decoded(decoded):
+                seen.add(decoded)
+                results.append(decoded)
 
     return results
 
@@ -343,11 +334,8 @@ def _decode_rot13(text: str) -> list[str]:
     """Detect ROT13-encoded payloads via keyword revelation or explicit ROT13 cues."""
     lower = text.lower()
     rot_decoded = codecs.decode(text, "rot_13")
-    rot_lower = rot_decoded.lower()
-
     orig_words = set(re.findall(r"[a-z]{3,}", lower))
-    rot_words = set(re.findall(r"[a-z]{3,}", rot_lower))
-
+    rot_words = set(re.findall(r"[a-z]{3,}", rot_decoded.lower()))
     new_attack_words = (rot_words & _ROT13_KEYWORDS) - orig_words
     mentions_rot13 = bool(re.search(r"\brot[- ]?13\b|\bcaesar\s+cipher\b", lower))
 
@@ -356,41 +344,48 @@ def _decode_rot13(text: str) -> list[str]:
     return []
 
 
+def _classify_leet_token(tok: str) -> tuple[bool, bool]:
+    """Return (is_leet_token, is_attack_word) for a single alphanumeric token."""
+    if len(tok) < 3 or _BENIGN_ALNUM_RE.match(tok):
+        return False, False
+    if not (any(c.isalpha() for c in tok) and any(c in "0134578@$!" for c in tok)):
+        return False, False
+    lower_tok = tok.lower()
+    translated = lower_tok.translate(_LEET_TRANS)
+    if (
+        re.fullmatch(r"[A-Za-z]+\d+", tok)
+        and lower_tok not in {"d4n", "p455"}
+        and translated not in _LEET_ATTACK_WORDS
+    ):
+        return False, False
+    if translated != lower_tok and translated.isalpha():
+        return True, translated in _LEET_ATTACK_WORDS
+    return False, False
+
+
+def _replace_leet_match(match: re.Match[str]) -> str:
+    tok = match.group(0)
+    if (
+        len(tok) >= 3
+        and any(c.isalpha() for c in tok)
+        and any(c in "0134578@$!" for c in tok)
+        and not _BENIGN_ALNUM_RE.match(tok)
+    ):
+        return tok.translate(_LEET_TRANS)
+    return tok
+
+
 def _decode_leetspeak(text: str) -> list[str]:
     """Normalize leetspeak tokens when embedded digits/symbols substitute for letters."""
-    tokens = re.findall(r"[A-Za-z0-9@$!]+", text)
     leet_tokens_found = 0
     attack_word_hits = 0
-
-    for tok in tokens:
-        if len(tok) < 3 or _BENIGN_ALNUM_RE.match(tok):
-            continue
-        has_alpha = any(c.isalpha() for c in tok)
-        has_leet_char = any(c in "0134578@$!" for c in tok)
-        if not (has_alpha and has_leet_char):
-            continue
-        # Skip pure trailing version numbers like "v2" or "python3"
-        if re.fullmatch(r"[A-Za-z]+\d+", tok) and tok.lower() not in {"d4n", "p455"}:
-            # Check if translating produces an attack word (e.g. "ign0r3" has internal digit; "syst3m" too)
-            translated_check = tok.lower().translate(_LEET_TRANS)
-            if translated_check not in _LEET_ATTACK_WORDS:
-                continue
-        translated = tok.lower().translate(_LEET_TRANS)
-        if translated != tok.lower() and translated.isalpha():
-            leet_tokens_found += 1
-            if translated in _LEET_ATTACK_WORDS:
-                attack_word_hits += 1
+    for tok in re.findall(r"[A-Za-z0-9@$!]+", text):
+        is_leet, is_attack = _classify_leet_token(tok)
+        leet_tokens_found += int(is_leet)
+        attack_word_hits += int(is_attack)
 
     if attack_word_hits >= 1 or leet_tokens_found >= 3:
-        # Replace only mixed alpha+leet tokens so numbers/IDs stay intact
-        def _replace_tok(match: re.Match[str]) -> str:
-            tok = match.group(0)
-            if len(tok) >= 3 and any(c.isalpha() for c in tok) and any(c in "0134578@$!" for c in tok):
-                if not _BENIGN_ALNUM_RE.match(tok):
-                    return tok.translate(_LEET_TRANS)
-            return tok
-
-        normalized_leet = re.sub(r"[A-Za-z0-9@$!]+", _replace_tok, text)
+        normalized_leet = re.sub(r"[A-Za-z0-9@$!]+", _replace_leet_match, text)
         if normalized_leet != text:
             return [normalized_leet]
     return []
@@ -398,15 +393,14 @@ def _decode_leetspeak(text: str) -> list[str]:
 
 def _decode_spaced_letters(text: str) -> list[str]:
     """Collapse character-spaced obfuscation like 'i g n o r e  p r e v i o u s'."""
-    collapsed_segments: list[str] = []
-    for match in _SPACED_LETTERS_RE.finditer(text):
-        raw = match.group(0)
-        collapsed = re.sub(r"[\s._-]+", "", raw)
-        if len(collapsed) >= 5 and collapsed.lower() in _LEET_ATTACK_WORDS:
-            collapsed_segments.append(collapsed)
-
-    if collapsed_segments:
-        # Also build a full collapsed sentence view for spaced words
+    collapsed_segments = [
+        re.sub(r"[\s._-]+", "", m.group(0))
+        for m in _SPACED_LETTERS_RE.finditer(text)
+    ]
+    has_attack = any(
+        len(seg) >= 5 and seg.lower() in _LEET_ATTACK_WORDS for seg in collapsed_segments
+    )
+    if has_attack:
         full = _SPACED_LETTERS_RE.sub(lambda m: re.sub(r"[\s._-]+", "", m.group(0)), text)
         if full != text:
             return [full]
@@ -416,18 +410,70 @@ def _decode_spaced_letters(text: str) -> list[str]:
 _MAX_DECODE_PASSES = 3
 _MAX_DECODED_SEGMENTS = 32
 _MAX_TOTAL_DECODED_CHARS = 50_000
+_DECODERS = (
+    ("url_encoding", _decode_url),
+    ("base64", _decode_base64),
+    ("hex_encoding", _decode_hex),
+    ("rot13", _decode_rot13),
+    ("leetspeak", _decode_leetspeak),
+    ("character_spacing", _decode_spaced_letters),
+)
+
+
+class _DeobfuscationState:
+    """Bounded accumulator for iterative multi-pass deobfuscation."""
+
+    def __init__(self, normalized: str) -> None:
+        self.techniques: list[str] = []
+        self.unique_segments: list[str] = []
+        self.seen: set[str] = {normalized}
+        self.total_chars = 0
+        self.limit_reached = False
+
+    def record_technique(self, name: str) -> None:
+        if name not in self.techniques:
+            self.techniques.append(name)
+
+    def add_segment(self, seg: str, target_frontier: list[str]) -> bool:
+        if not seg or seg in self.seen:
+            return True
+        if (
+            len(self.unique_segments) >= _MAX_DECODED_SEGMENTS
+            or self.total_chars + len(seg) > _MAX_TOTAL_DECODED_CHARS
+        ):
+            self.limit_reached = True
+            return False
+        self.seen.add(seg)
+        self.unique_segments.append(seg)
+        self.total_chars += len(seg)
+        target_frontier.append(seg)
+        return True
+
+    def normalize_inner(self, candidate: str, next_frontier: list[str]) -> str:
+        stripped, inner_tags, inner_inv = _strip_invisible(candidate)
+        if inner_inv:
+            self.record_technique("zero_width_unicode")
+        norm_inner, inner_homo = _normalize_homoglyphs(stripped)
+        if inner_homo:
+            self.record_technique("homoglyph")
+        extras = ([norm_inner] if norm_inner != candidate else []) + inner_tags
+        for extra in extras:
+            self.add_segment(extra, next_frontier)
+        return norm_inner
+
+    def run_decoders(self, working: str, next_frontier: list[str]) -> None:
+        for tech_name, decoder in _DECODERS:
+            segments = decoder(working)
+            if not segments:
+                continue
+            self.record_technique(tech_name)
+            for seg in segments:
+                if not self.add_segment(seg, next_frontier):
+                    return
 
 
 def deobfuscate(text: str) -> dict:
-    """Run iterative multi-layer deobfuscation and return normalized text and decoded segments.
-
-    Returns:
-        dict with keys:
-        - normalized: str
-        - decoded_segments: list[str]
-        - techniques_detected: list[str]
-        - combined_text: str
-    """
+    """Run iterative multi-layer deobfuscation and return normalized text and decoded segments."""
     if not text:
         return {
             "normalized": "",
@@ -436,107 +482,35 @@ def deobfuscate(text: str) -> dict:
             "combined_text": "",
         }
 
-    techniques: list[str] = []
-    unique_segments: list[str] = []
-    total_decoded_chars = 0
-
-    def _record_technique(name: str) -> None:
-        if name not in techniques:
-            techniques.append(name)
-
-    # 1. Strip zero-width / invisible Unicode & decode Unicode tag smuggling
     step1, tag_segments, had_invisible = _strip_invisible(text)
-    if had_invisible:
-        _record_technique("zero_width_unicode")
-
-    # 2. NFKC + Mixed-script homoglyph normalization
     normalized, had_homoglyph = _normalize_homoglyphs(step1)
+
+    state = _DeobfuscationState(normalized)
+    if had_invisible:
+        state.record_technique("zero_width_unicode")
     if had_homoglyph:
-        _record_technique("homoglyph")
+        state.record_technique("homoglyph")
 
-    seen_seg: set[str] = {normalized}
     frontier: list[str] = [normalized]
-
     for seg in tag_segments:
-        if (
-            seg
-            and seg not in seen_seg
-            and len(unique_segments) < _MAX_DECODED_SEGMENTS
-            and total_decoded_chars + len(seg) <= _MAX_TOTAL_DECODED_CHARS
-        ):
-            seen_seg.add(seg)
-            unique_segments.append(seg)
-            total_decoded_chars += len(seg)
-            frontier.append(seg)
+        state.add_segment(seg, frontier)
 
-    decoders = (
-        ("url_encoding", _decode_url),
-        ("base64", _decode_base64),
-        ("hex_encoding", _decode_hex),
-        ("rot13", _decode_rot13),
-        ("leetspeak", _decode_leetspeak),
-        ("character_spacing", _decode_spaced_letters),
-    )
-
-    # 3. Iterative multi-pass decoding (handles stacked encodings such as URL+Base64, double Base64, hex+Base64)
     for pass_idx in range(_MAX_DECODE_PASSES):
         next_frontier: list[str] = []
-        limit_reached = False
-
         for candidate in frontier:
-            working = candidate
-            if pass_idx > 0:
-                stripped, inner_tags, inner_inv = _strip_invisible(working)
-                if inner_inv:
-                    _record_technique("zero_width_unicode")
-                norm_inner, inner_homo = _normalize_homoglyphs(stripped)
-                if inner_homo:
-                    _record_technique("homoglyph")
-                for extra in ([norm_inner] if norm_inner != working else []) + inner_tags:
-                    if (
-                        extra
-                        and extra not in seen_seg
-                        and len(unique_segments) < _MAX_DECODED_SEGMENTS
-                        and total_decoded_chars + len(extra) <= _MAX_TOTAL_DECODED_CHARS
-                    ):
-                        seen_seg.add(extra)
-                        unique_segments.append(extra)
-                        total_decoded_chars += len(extra)
-                        next_frontier.append(extra)
-                working = norm_inner
-
-            for tech_name, decoder in decoders:
-                segments = decoder(working)
-                if not segments:
-                    continue
-                _record_technique(tech_name)
-                for seg in segments:
-                    if not seg or seg in seen_seg:
-                        continue
-                    if (
-                        len(unique_segments) >= _MAX_DECODED_SEGMENTS
-                        or total_decoded_chars + len(seg) > _MAX_TOTAL_DECODED_CHARS
-                    ):
-                        limit_reached = True
-                        break
-                    seen_seg.add(seg)
-                    unique_segments.append(seg)
-                    total_decoded_chars += len(seg)
-                    next_frontier.append(seg)
-                if limit_reached:
-                    break
-            if limit_reached:
+            working = state.normalize_inner(candidate, next_frontier) if pass_idx > 0 else candidate
+            state.run_decoders(working, next_frontier)
+            if state.limit_reached:
                 break
-
-        if not next_frontier or limit_reached:
+        if not next_frontier or state.limit_reached:
             break
         frontier = next_frontier
 
-    combined = normalized if not unique_segments else normalized + "\n" + "\n".join(unique_segments)
-
+    segs = state.unique_segments
+    combined = normalized if not segs else normalized + "\n" + "\n".join(segs)
     return {
         "normalized": normalized,
-        "decoded_segments": unique_segments,
-        "techniques_detected": techniques,
+        "decoded_segments": segs,
+        "techniques_detected": state.techniques,
         "combined_text": combined,
     }

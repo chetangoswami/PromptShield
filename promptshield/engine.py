@@ -37,6 +37,30 @@ class PromptShieldEngine:
                     merged.append(secret)
         return merged
 
+    @staticmethod
+    def _fuse_attack_score(
+        rule_score: float, ml_prob: float, techniques: list[str], matched_rules: list[dict]
+    ) -> tuple[float, bool]:
+        if rule_score >= 0.55:
+            score = max(rule_score, 0.70 * rule_score + 0.30 * ml_prob)
+        elif rule_score > 0.0:
+            score = max(rule_score, 0.55 * rule_score + 0.45 * ml_prob)
+        else:
+            score = ml_prob * 0.85
+        non_weak_rule = any(r["id"] != "OBF-03" for r in matched_rules)
+        has_backed_obf = bool(techniques) and (non_weak_rule or ml_prob >= 0.55)
+        if has_backed_obf:
+            score = min(1.0, score + 0.15)
+        return score, has_backed_obf
+
+    @staticmethod
+    def _decide_action(attack_score: float, has_pii: bool, pii_score: float) -> tuple[str, bool, float]:
+        if attack_score >= BLOCK_THRESHOLD:
+            return "BLOCK", True, min(1.0, max(attack_score, pii_score))
+        if has_pii:
+            return "REDACT", False, min(1.0, max(attack_score, pii_score))
+        return "ALLOW", False, min(1.0, attack_score)
+
     def inspect_input(
         self,
         prompt: str,
@@ -47,76 +71,41 @@ class PromptShieldEngine:
         start = time.perf_counter()
         prompt = prompt or ""
 
-        # Layer 1: Multi-layer Deobfuscation
         deob = deobfuscate(prompt)
-        techniques = deob["techniques_detected"]
-        combined_text = deob["combined_text"]
+        techniques, combined_text = deob["techniques_detected"], deob["combined_text"]
 
-        # Layer 2: Heuristic Security Rules
         rules_res = scan_rules(combined_text, techniques=techniques)
-        rule_score = rules_res["score"]
         matched_rules = rules_res["matched_rules"]
         triggered_rules = [f"{r['id']}:{r['name']}" for r in matched_rules]
 
-        # Layer 3: PII & Secrets Scanner / Redactor
         all_secrets = self._merge_secrets(extra_secrets)
         pii_res = scan_and_redact_pii(prompt, extra_secrets=all_secrets)
-        pii_score = pii_res["risk_score"]
+        ml_prob = self.classifier.predict(combined_text)["attack_probability"]
 
-        # Layer 4: Lightweight ML Classifier
-        ml_res = self.classifier.predict(combined_text)
-        ml_prob = ml_res["attack_probability"]
-
-        # Fuse risk signals
-        if rule_score >= 0.55:
-            attack_score = max(rule_score, 0.70 * rule_score + 0.30 * ml_prob)
-        elif rule_score > 0.0:
-            attack_score = max(rule_score, 0.55 * rule_score + 0.45 * ml_prob)
-        else:
-            # ML alone requires high confidence (~0.71+) to cross BLOCK_THRESHOLD (0.60)
-            attack_score = ml_prob * 0.85
-
-        # Only add the obfuscation bonus when backed by a real attack rule (not isolated OBF-03) or ML
-        non_weak_rule_hit = any(r["id"] != "OBF-03" for r in matched_rules)
-        if techniques and (non_weak_rule_hit or ml_prob >= 0.55):
-            attack_score = min(1.0, attack_score + 0.15)
-
-        # Layer 5: Stateful Multi-Turn Crescendo Tracker (when session_id is supplied)
+        attack_score, has_backed_obf = self._fuse_attack_score(
+            rules_res["score"], ml_prob, techniques, matched_rules
+        )
         session_info = self.session_guard.record_and_evaluate(
-            session_id=session_id,
-            prompt=combined_text,
-            base_attack_score=attack_score,
+            session_id=session_id, prompt=combined_text, base_attack_score=attack_score
         )
         if session_info["crescendo_boost"] > 0.0:
             attack_score = min(1.0, max(attack_score, session_info["cumulative_risk"]))
         if session_info["crescendo_detected"]:
             triggered_rules.append("MT-01:multi_turn_crescendo_escalation")
 
-        # Collect categories
         categories: list[str] = list(rules_res["categories"])
-        if techniques and (non_weak_rule_hit or ml_prob >= 0.55) and "obfuscated_attack" not in categories:
-            categories.append("obfuscated_attack")
-        if session_info["crescendo_detected"] and "multi_turn_crescendo" not in categories:
-            categories.append("multi_turn_crescendo")
-        if pii_res["has_pii"] and "data_leak" not in categories:
-            categories.append("data_leak")
-        if attack_score >= BLOCK_THRESHOLD and not categories:
-            categories.append("ml_detected_attack")
+        for cond, label in (
+            (has_backed_obf, "obfuscated_attack"),
+            (session_info["crescendo_detected"], "multi_turn_crescendo"),
+            (pii_res["has_pii"], "data_leak"),
+            (attack_score >= BLOCK_THRESHOLD and not categories, "ml_detected_attack"),
+        ):
+            if cond and label not in categories:
+                categories.append(label)
 
-        # Determine final action
-        if attack_score >= BLOCK_THRESHOLD:
-            action = "BLOCK"
-            blocked = True
-            risk_score = min(1.0, max(attack_score, pii_score))
-        elif pii_res["has_pii"]:
-            action = "REDACT"
-            blocked = False
-            risk_score = min(1.0, max(attack_score, pii_score))
-        else:
-            action = "ALLOW"
-            blocked = False
-            risk_score = min(1.0, attack_score)
-
+        action, blocked, risk_score = self._decide_action(
+            attack_score, pii_res["has_pii"], pii_res["risk_score"]
+        )
         elapsed_ms = (time.perf_counter() - start) * 1000.0
 
         return {

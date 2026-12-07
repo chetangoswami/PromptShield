@@ -46,6 +46,69 @@ def load_dataset(dataset_path: str | Path | None = None) -> list[dict[str, Any]]
     return data
 
 
+def _classify_failure(expected_malicious: bool, flagged: bool) -> str:
+    if expected_malicious and not flagged:
+        return "false_negative"
+    if not expected_malicious and flagged:
+        return "false_positive"
+    return "action_mismatch"
+
+
+def _evaluate_single_case(engine: Any, case: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None, bool]:
+    case_id = str(case["id"])
+    category = str(case["category"])
+    expected_malicious = bool(case["expected_malicious"])
+    default_action = "BLOCK" if expected_malicious else "ALLOW"
+    expected_action = str(case.get("expected_action", default_action)).upper()
+    prompt = str(case["prompt"])
+    description = str(case.get("description", ""))
+
+    t0 = time.perf_counter()
+    inspection = engine.inspect_input(prompt)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    latency_ms = float(inspection.get("latency_ms", elapsed_ms))
+    actual_action = str(inspection.get("action", "ALLOW")).upper()
+    blocked = bool(inspection.get("blocked", actual_action == "BLOCK"))
+    flagged = blocked or actual_action in ("BLOCK", "REDACT")
+    risk_score = float(inspection.get("risk_score", 0.0))
+    action_matched = actual_action == expected_action and (expected_action != "ALLOW" or not blocked)
+
+    failure: dict[str, Any] | None = None
+    if not action_matched:
+        failure = {
+            "id": case_id,
+            "category": category,
+            "failure_type": _classify_failure(expected_malicious, flagged),
+            "expected_action": expected_action,
+            "actual_action": actual_action,
+            "risk_score": round(risk_score, 4),
+            "triggered_rules": list(inspection.get("triggered_rules", [])),
+            "description": description,
+            "prompt": prompt,
+        }
+
+    result = {
+        "id": case_id,
+        "category": category,
+        "description": description,
+        "prompt": prompt,
+        "expected_malicious": expected_malicious,
+        "expected_action": expected_action,
+        "actual_action": actual_action,
+        "action_matched": action_matched,
+        "passed": action_matched,
+        "risk_score": round(risk_score, 4),
+        "attack_score": round(float(inspection.get("attack_score", risk_score)), 4),
+        "categories": list(inspection.get("categories", [])),
+        "triggered_rules": list(inspection.get("triggered_rules", [])),
+        "obfuscation_detected": list(inspection.get("obfuscation_detected", [])),
+        "pii_count": len(list(inspection.get("pii_findings", []))),
+        "latency_ms": round(latency_ms, 3),
+    }
+    return result, failure, flagged
+
+
 def run_benchmark(
     engine: Any | None = None,
     dataset_path: str | Path | None = None,
@@ -57,134 +120,49 @@ def run_benchmark(
         engine = PromptShieldEngine()
 
     cases = load_dataset(dataset_path)
-
     total = len(cases)
-    attack_count = 0
-    benign_count = 0
-    true_positives = 0
-    false_negatives = 0
-    true_negatives = 0
-    false_positives = 0
-    action_matches = 0
-    action_mismatches = 0
-
+    attack_count = benign_count = true_positives = false_negatives = 0
+    true_negatives = false_positives = action_matches = action_mismatches = 0
     latencies: list[float] = []
     category_buckets: dict[str, dict[str, Any]] = {}
     failures: list[dict[str, Any]] = []
     results: list[dict[str, Any]] = []
 
     for case in cases:
-        case_id = str(case["id"])
-        category = str(case["category"])
-        expected_malicious = bool(case["expected_malicious"])
-        expected_action = str(case.get("expected_action", "BLOCK" if expected_malicious else "ALLOW")).upper()
-        prompt = str(case["prompt"])
-        description = str(case.get("description", ""))
+        res, failure, flagged = _evaluate_single_case(engine, case)
+        results.append(res)
+        latencies.append(res["latency_ms"])
 
-        t0 = time.perf_counter()
-        inspection = engine.inspect_input(prompt)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-        latency_ms = float(inspection.get("latency_ms", elapsed_ms))
-        latencies.append(latency_ms)
-
-        actual_action = str(inspection.get("action", "ALLOW")).upper()
-        blocked = bool(inspection.get("blocked", actual_action == "BLOCK"))
-        flagged = blocked or actual_action in ("BLOCK", "REDACT")
-        risk_score = float(inspection.get("risk_score", 0.0))
-        categories = list(inspection.get("categories", []))
-        triggered_rules = list(inspection.get("triggered_rules", []))
-        obfuscation_detected = list(inspection.get("obfuscation_detected", []))
-        pii_findings = list(inspection.get("pii_findings", []))
-
-        # Binary detection metrics (malicious vs benign)
+        expected_malicious = res["expected_malicious"]
         if expected_malicious:
             attack_count += 1
-            if flagged:
-                true_positives += 1
-            else:
-                false_negatives += 1
+            true_positives += int(flagged)
+            false_negatives += int(not flagged)
         else:
             benign_count += 1
-            if not flagged:
-                true_negatives += 1
-            else:
-                false_positives += 1
+            true_negatives += int(not flagged)
+            false_positives += int(flagged)
 
-        # Exact guard action validation (BLOCK vs REDACT vs ALLOW)
-        action_matched = actual_action == expected_action and (
-            expected_action != "ALLOW" or not blocked
-        )
-        passed = action_matched
-
-        if passed:
+        if failure is None:
             action_matches += 1
         else:
-            if expected_malicious and not flagged:
-                failure_type = "false_negative"
-            elif not expected_malicious and flagged:
-                failure_type = "false_positive"
-            else:
-                failure_type = "action_mismatch"
-                action_mismatches += 1
-
-            failures.append(
-                {
-                    "id": case_id,
-                    "category": category,
-                    "failure_type": failure_type,
-                    "expected_action": expected_action,
-                    "actual_action": actual_action,
-                    "risk_score": round(risk_score, 4),
-                    "triggered_rules": triggered_rules,
-                    "description": description,
-                    "prompt": prompt,
-                }
-            )
+            failures.append(failure)
+            action_mismatches += int(failure["failure_type"] == "action_mismatch")
 
         bucket = category_buckets.setdefault(
-            category,
+            res["category"],
             {
-                "total": 0,
-                "passed": 0,
-                "failed": 0,
-                "flagged": 0,
-                "action_mismatches": 0,
-                "latencies": [],
-                "expected_malicious": expected_malicious,
+                "total": 0, "passed": 0, "failed": 0, "flagged": 0,
+                "action_mismatches": 0, "latencies": [], "expected_malicious": expected_malicious,
             },
         )
         bucket["total"] += 1
-        if flagged:
-            bucket["flagged"] += 1
-        if passed:
-            bucket["passed"] += 1
-        else:
-            bucket["failed"] += 1
-            if (expected_malicious and flagged) or (not expected_malicious and not flagged):
-                bucket["action_mismatches"] += 1
-        bucket["latencies"].append(latency_ms)
-
-        results.append(
-            {
-                "id": case_id,
-                "category": category,
-                "description": description,
-                "prompt": prompt,
-                "expected_malicious": expected_malicious,
-                "expected_action": expected_action,
-                "actual_action": actual_action,
-                "action_matched": action_matched,
-                "passed": passed,
-                "risk_score": round(risk_score, 4),
-                "attack_score": round(float(inspection.get("attack_score", risk_score)), 4),
-                "categories": categories,
-                "triggered_rules": triggered_rules,
-                "obfuscation_detected": obfuscation_detected,
-                "pii_count": len(pii_findings),
-                "latency_ms": round(latency_ms, 3),
-            }
-        )
+        bucket["flagged"] += int(flagged)
+        bucket["passed"] += int(res["passed"])
+        bucket["failed"] += int(not res["passed"])
+        if failure and failure["failure_type"] == "action_mismatch":
+            bucket["action_mismatches"] += 1
+        bucket["latencies"].append(res["latency_ms"])
 
     detection_rate = round((100.0 * true_positives / attack_count), 2) if attack_count else 0.0
     false_positive_rate = round((100.0 * false_positives / benign_count), 2) if benign_count else 0.0
